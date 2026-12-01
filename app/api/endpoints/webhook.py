@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from loguru import logger
 from starlette.concurrency import run_in_threadpool
 
@@ -183,7 +183,7 @@ async def scrape_webhook(request: Request):
 
 
 @router.post("/emby")
-async def emby_webhook(request: Request):
+async def emby_webhook(request: Request, background_tasks: BackgroundTasks):
     """Emby / Jellyfin 删除影片回调，联动删除种子与文件。
 
     仅接受完整的已登记影片路径；文件仍存在、目录事件和无法确认的路径均忽略。
@@ -238,7 +238,16 @@ async def emby_webhook(request: Request):
         f"路径={link_path or '未提供'}"
     )
 
-    result = await run_in_threadpool(
-        handle_emby_deleted, link_path, dry_run
-    )
+    from app.modules.notify.deletion import send_emby_delete_result
+
+    try:
+        result = await run_in_threadpool(handle_emby_deleted, link_path, dry_run)
+    except Exception:
+        logger.exception(f'Emby 删除回调处理异常: {link_path}')
+        if not dry_run:
+            background_tasks.add_task(send_emby_delete_result, link_path, {'failed': True})
+        return ResponseEntity.fail('服务器内部错误')
+
+    if not (dry_run or result.get('dry_run')) and (result.get('blocked') or not result.get('ignored')):
+        background_tasks.add_task(send_emby_delete_result, link_path, result)
     return ResponseEntity.ok(result)

@@ -1337,6 +1337,10 @@ class _IgnoredDeleteCallback(ValueError):
     pass
 
 
+class _BlockedDeleteCallback(_IgnoredDeleteCallback):
+    """已匹配到登记影片，但无法核验磁盘状态。"""
+
+
 def refresh_storage_identities() -> dict:
     """Revalidate existing hard-link pairs, never infer identity from a missing link."""
     root = Path(get_settings().medialink_library_path or '').absolute()
@@ -1403,24 +1407,24 @@ def _require_online_library_after_parent_removed(path: Path, row: MediaLink) -> 
     """
     library = get_settings().medialink_library_path
     if not library or not row.device or not row.inode or not row.source_path:
-        raise _IgnoredDeleteCallback('播放目录已消失且缺少存储身份，保留源文件')
+        raise _BlockedDeleteCallback('播放目录已消失且缺少存储身份，保留源文件')
     root = Path(library).absolute()
     try:
         relative = path.relative_to(root)
         if not relative.parts or '..' in relative.parts or root.resolve(strict=True) != root:
-            raise _IgnoredDeleteCallback('播放路径不在可确认的媒体库内')
+            raise _BlockedDeleteCallback('播放路径不在可确认的媒体库内')
         root_stat = root.lstat()
         storage_id = row.filesystem_id
         if not stat.S_ISDIR(root_stat.st_mode):
-            raise _IgnoredDeleteCallback('媒体库根路径不是目录，保留源文件')
+            raise _BlockedDeleteCallback('媒体库根路径不是目录，保留源文件')
         if storage_id:
             current_id = filesystem_id(root)
             if not current_id:
-                raise _IgnoredDeleteCallback('无法读取媒体库根目录的 filesystem_id，保留源文件')
+                raise _BlockedDeleteCallback('无法读取媒体库根目录的 filesystem_id，保留源文件')
             if current_id != storage_id:
-                raise _IgnoredDeleteCallback('媒体库存储身份不一致，当前 filesystem_id 与登记值不同')
+                raise _BlockedDeleteCallback('媒体库存储身份不一致，当前 filesystem_id 与登记值不同')
         elif root_stat.st_dev != row.device:
-            raise _IgnoredDeleteCallback('媒体库存储身份不一致，旧关联缺少 filesystem_id 且设备号已变化')
+            raise _BlockedDeleteCallback('媒体库存储身份不一致，旧关联缺少 filesystem_id 且设备号已变化')
         # Compare current ancestors against the current verified filesystem,
         # not a device number recorded before a NAS restart.
         current = root
@@ -1433,7 +1437,7 @@ def _require_online_library_after_parent_removed(path: Path, row: MediaLink) -> 
             except FileNotFoundError:
                 break
             if not stat.S_ISDIR(info.st_mode) or info.st_dev != root_stat.st_dev:
-                raise _IgnoredDeleteCallback('播放目录的存储身份不一致，保留源文件')
+                raise _BlockedDeleteCallback('播放目录的存储身份不一致，保留源文件')
             current = candidate
         source = Path(row.source_path).absolute()
         info = source.lstat()
@@ -1441,13 +1445,13 @@ def _require_online_library_after_parent_removed(path: Path, row: MediaLink) -> 
                 or info.st_dev != root_stat.st_dev or info.st_ino != row.inode
                 or (storage_id and filesystem_id(source) != storage_id)
                 or (row.size is not None and info.st_size != row.size)):
-            raise _IgnoredDeleteCallback('源文件身份已变化，保留源文件')
+            raise _BlockedDeleteCallback('源文件身份已变化，保留源文件')
         if info.st_nlink != 1:
-            raise _IgnoredDeleteCallback('源文件仍有其他硬链接，可能影片已移动')
-    except _IgnoredDeleteCallback:
+            raise _BlockedDeleteCallback('源文件仍有其他硬链接，可能影片已移动')
+    except _BlockedDeleteCallback:
         raise
     except (OSError, ValueError) as exc:
-        raise _IgnoredDeleteCallback('媒体库或源文件不可核验，保留源文件') from exc
+        raise _BlockedDeleteCallback('媒体库或源文件不可核验，保留源文件') from exc
 
 
 def _require_missing_callback_link(link_path, links):
@@ -1464,13 +1468,13 @@ def _require_missing_callback_link(link_path, links):
         try:
             # 空目录可能随影片一起删除；缺失时追加媒体库与源文件身份核验。
             if path.parent.is_symlink() or not stat.S_ISDIR(path.parent.stat().st_mode):
-                raise _IgnoredDeleteCallback('播放目录不可用，无法确认影片已删除')
+                raise _BlockedDeleteCallback('播放目录不可用，无法确认影片已删除')
         except FileNotFoundError:
             _require_online_library_after_parent_removed(path, links[0])
         except OSError as exc:
-            raise _IgnoredDeleteCallback('播放目录不可用，无法确认影片已删除') from exc
+            raise _BlockedDeleteCallback('播放目录不可用，无法确认影片已删除') from exc
     except OSError as exc:
-        raise _IgnoredDeleteCallback('无法读取播放文件状态，保留源文件') from exc
+        raise _BlockedDeleteCallback('无法读取播放文件状态，保留源文件') from exc
     else:
         raise _IgnoredDeleteCallback('播放文件仍存在，可能是媒体库条目重建')
 
@@ -1487,7 +1491,7 @@ def handle_emby_deleted(link_path: str, dry_run: bool = False) -> dict:
             return _handle_media_deleted(link_path, dry_run=dry_run, require_missing=True).as_dict()
     except (_IgnoredDeleteCallback, MaintenanceBusy) as exc:
         logger.warning(f'忽略 Emby 删除回调（{exc}）: {link_path}')
-        return {'ignored': True, 'reason': str(exc)}
+        return {'ignored': True, 'blocked': isinstance(exc, _BlockedDeleteCallback), 'reason': str(exc)}
 
 
 def _handle_media_deleted(

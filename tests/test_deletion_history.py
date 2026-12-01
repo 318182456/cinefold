@@ -38,6 +38,103 @@ def records(db):
         return list(session.scalars(select(DeletionRecord).order_by(DeletionRecord.created_at)))
 
 
+@pytest.fixture
+def emby(monkeypatch):
+    from app.api.endpoints.webhook import router
+    from app.modules.notify import deletion
+
+    messages = []
+    notifier = SimpleNamespace(send_text_message=lambda text: messages.append(text) or True)
+    monkeypatch.setattr(deletion, 'get_notifiers', lambda: [notifier])
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+
+    def send(path, *, dry_run=False):
+        return client.post('/webhook/emby', params={'dry_run': dry_run}, json={
+            'Event': 'library.deleted', 'Item': {'Path': str(path)},
+        }).json()
+
+    return send, messages
+
+
+def test_emby_notifies_once_after_real_delete(case, emby):
+    db, source, link, settings = case
+    send, messages = emby
+    assert send(link)['data']['ignored']
+    assert send(link.parent)['data']['ignored']
+    link.unlink()
+    assert send(link, dry_run=True)['data']['dry_run']
+    settings.medialink_delete_enabled = False
+    assert send(link)['data']['dry_run']
+    settings.medialink_delete_enabled = True
+    assert not messages and source.exists()
+
+    assert send(link)['code'] == 200
+    assert not source.exists() and records(db)[0].status == 'completed'
+    assert send(link)['data']['ignored']
+    assert len(messages) == 1
+    assert 'Emby 联动删除完成' in messages[0]
+    assert link.name in messages[0] and str(link.parent) not in messages[0]
+    assert '已删文件 1 个，种子任务 0 个' in messages[0]
+
+
+def test_emby_notifies_when_storage_check_blocks_delete(case, emby):
+    db, source, link, _ = case
+    send, messages = emby
+    with db.begin() as session:
+        row = session.get(MediaLink, str(link))
+        info = source.stat()
+        row.inode, row.device = info.st_ino, info.st_dev + 1
+    link.unlink()
+    link.parent.rmdir()
+
+    assert send(link)['data']['ignored']
+    assert source.exists() and records(db) == []
+    assert len(messages) == 1 and 'Emby 联动删除已拦截' in messages[0]
+    assert '旧关联缺少 filesystem_id 且设备号已变化' in messages[0]
+
+
+@pytest.mark.parametrize('unexpected', [False, True])
+def test_emby_notifies_delete_errors(case, emby, monkeypatch, unexpected):
+    db, source, link, _ = case
+    send, messages = emby
+    link.unlink()
+
+    def fail(path, result, **kw):
+        if unexpected:
+            raise RuntimeError('private failure details')
+        result.errors.append('private failure details')
+
+    monkeypatch.setattr(medialink, '_delete_file', fail)
+    response = send(link)
+    assert source.exists()
+    assert response['code'] == (500 if unexpected else 200)
+    assert records(db)[0].status == ('failed' if unexpected else 'partial')
+    assert len(messages) == 1 and 'private failure details' not in messages[0]
+    assert ('处理异常' if unexpected else '联动删除有错误') in messages[0]
+
+
+def test_emby_notification_failure_keeps_delete_result(case, emby, monkeypatch):
+    from app.modules.notify import deletion
+
+    db, source, link, _ = case
+    send, messages = emby
+    get_notifiers = deletion.get_notifiers
+
+    def broken_channel(text):
+        raise RuntimeError('network failure')
+
+    monkeypatch.setattr(deletion, 'get_notifiers', lambda: [
+        SimpleNamespace(send_text_message=broken_channel), *get_notifiers(),
+    ])
+    link.unlink()
+
+    assert send(link)['code'] == 200
+    assert not source.exists() and records(db)[0].status == 'completed'
+    assert len(messages) == 1 and '联动删除完成' in messages[0]
+
+
 def test_delete_keeps_snapshot_then_resubscribe_and_delete_again(case, monkeypatch):
     db, source, link, _ = case
     first = medialink.handle_media_deleted(link_path=str(link))
