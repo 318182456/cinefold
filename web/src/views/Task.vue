@@ -99,7 +99,7 @@ const DESCRIPTIONS = {
   transfer_seeds: '把 qB 已下载完的种子转给 Transmission 做种',
   sync_watch_dirs: '监控目录全量对账，兜底 inotify 丢失的事件',
   scan_orphans: '扫描下载侧已删、媒体库仍在的关联',
-  refresh_link_sizes: '回填媒体关联的体积与字幕状态',
+  refresh_link_sizes: '核验源文件与播放硬链接并回填存储身份，同时补全文件体积和字幕状态',
   auto_update: '检查并安装新版本',
   auto_emby_collections: '全库分批分析系列、主题、续作、演员与风格，自动创建或补充 Emby 合集；无需填写影片数量',
 }

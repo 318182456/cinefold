@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.executors.pool import ThreadPoolExecutor as SchedulerPool
@@ -341,7 +343,7 @@ _SUBTITLE_BATCH = 2000
 
 
 def refresh_link_sizes() -> int:
-    """回填媒体关联的文件大小与字幕状态。
+    """回填媒体关联的存储身份、文件大小与字幕状态。
 
     这两列不入库就没法排序筛选（大小得 stat、字幕得列目录，都下推不成
     SQL）。新登记的记录在登记时就带上了值，这个任务管的是存量 ——
@@ -360,8 +362,7 @@ def refresh_link_sizes() -> int:
         # 所以大小不限量，一轮全填完 —— 上万条也就几秒，页面的体积排序
         # 和筛选立刻可用。字幕分批磨，慢慢来。
         identities = refresh_storage_identities()
-        if identities['updated']:
-            logger.info(f"[任务] 已核验并更新 {identities['updated']} 条媒体存储身份")
+        logger.info(f"[任务] 媒体存储身份回填：检查 {identities['checked']} 条，更新 {identities['updated']} 条")
         result = refresh_sizes(with_subtitle=False)
         refresh_subtitles(limit=_SUBTITLE_BATCH)
     except Exception as exc:
@@ -550,10 +551,9 @@ INTERVAL_JOBS: dict[str, dict] = {
         "func": scan_orphans, "name": "孤儿关联扫描", "minutes": 60,
         "interval_key": "orphan_scan_interval",
     },
-    # 存量记录的体积/字幕回填。每轮一批，探完就不再动 ——
-    # 全填满之后这个任务基本是空转，留着是为了接住新增的漏网记录
+    # 启动后尽早核验存量硬链接，减少旧记录在首次回填前收到删除回调的机会。
     "refresh_link_sizes": {
-        "func": refresh_link_sizes, "name": "媒体关联体积回填", "minutes": 30,
+        "func": refresh_link_sizes, "name": "媒体关联信息回填", "minutes": 30,
         "interval_key": "link_refresh_interval",
     },
     # 开关（SEED_TRANSFER_ENABLED）关着时直接返回，不打下载器接口
@@ -642,6 +642,7 @@ def start_scheduler() -> BackgroundScheduler:
         except ValueError as exc:
             logger.error(f"任务 {job_id} 的 cron 表达式非法 ({cron}): {exc}")
 
+    first_link_refresh = datetime.now(_scheduler.timezone) + timedelta(seconds=30)
     for job_id, meta in INTERVAL_JOBS.items():
         minutes = meta["minutes"]
         # 配了 interval_key 的任务，间隔取设置里的值。非正数一律退回默认 ——
@@ -662,6 +663,7 @@ def start_scheduler() -> BackgroundScheduler:
             "interval",
             args=[job_id],
             minutes=minutes,
+            start_date=first_link_refresh if job_id == 'refresh_link_sizes' else None,
             id=job_id,
             name=meta["name"],
             executor='realtime' if job_id in ('poll_playback', 'sync_download_history', 'pt_wait') else 'default',

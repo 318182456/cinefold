@@ -1,4 +1,6 @@
 """覆盖完整任务注册表的真实启动，避免只测排班翻译而漏掉启动失败。"""
+from datetime import datetime, timedelta, timezone
+
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from fastapi.testclient import TestClient
@@ -18,7 +20,7 @@ def test_registry_entries_match_their_trigger_contract():
         assert not meta.get('interval_key') or hasattr(Settings(), meta['interval_key'])
 
 
-def test_application_lifespan_registers_download_history_as_five_minute_interval(monkeypatch, db):
+def test_application_lifespan_registers_interval_jobs(monkeypatch, db):
     import app.api as api
     from app import scheduler
     from app.database.utils import setup
@@ -44,6 +46,7 @@ def test_application_lifespan_registers_download_history_as_five_minute_interval
         return instance
     monkeypatch.setattr(scheduler, 'BackgroundScheduler', paused_scheduler)
     try:
+        started_at = datetime.now(timezone.utc)
         with TestClient(api.create_app()) as client:
             assert client.get('/api/openapi.json').status_code == 200
             assert calls == ['database']
@@ -55,6 +58,13 @@ def test_application_lifespan_registers_download_history_as_five_minute_interval
             assert item['kind'] == 'interval' and item['schedule'] == '5'
             assert not item['editable']
             assert scheduler.schedule_key_of(job.id) is None
+
+            refresh = scheduler._scheduler.get_job('refresh_link_sizes')
+            assert refresh is not None and refresh.name == '媒体关联信息回填'
+            assert refresh.trigger.interval == timedelta(minutes=30)
+            assert scheduler.schedule_key_of(refresh.id) == ('link_refresh_interval', 'interval')
+            delay = timedelta(seconds=30)
+            assert started_at + delay <= refresh.next_run_time <= datetime.now(timezone.utc) + delay
     finally:
         scheduler.stop_scheduler()
     assert scheduler._scheduler is None

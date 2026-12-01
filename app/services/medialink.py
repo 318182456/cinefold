@@ -1411,9 +1411,16 @@ def _require_online_library_after_parent_removed(path: Path, row: MediaLink) -> 
             raise _IgnoredDeleteCallback('播放路径不在可确认的媒体库内')
         root_stat = root.lstat()
         storage_id = row.filesystem_id
-        if (not stat.S_ISDIR(root_stat.st_mode)
-                or (filesystem_id(root) != storage_id if storage_id else root_stat.st_dev != row.device)):
-            raise _IgnoredDeleteCallback('媒体库存储身份不一致，可能挂载不可用')
+        if not stat.S_ISDIR(root_stat.st_mode):
+            raise _IgnoredDeleteCallback('媒体库根路径不是目录，保留源文件')
+        if storage_id:
+            current_id = filesystem_id(root)
+            if not current_id:
+                raise _IgnoredDeleteCallback('无法读取媒体库根目录的 filesystem_id，保留源文件')
+            if current_id != storage_id:
+                raise _IgnoredDeleteCallback('媒体库存储身份不一致，当前 filesystem_id 与登记值不同')
+        elif root_stat.st_dev != row.device:
+            raise _IgnoredDeleteCallback('媒体库存储身份不一致，旧关联缺少 filesystem_id 且设备号已变化')
         # Compare current ancestors against the current verified filesystem,
         # not a device number recorded before a NAS restart.
         current = root

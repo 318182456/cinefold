@@ -1757,23 +1757,33 @@ def test_stable_filesystem_identity_accepts_device_number_drift(callback_media, 
     assert not source.exists() and len(deleted) == 2
 
 
-@pytest.mark.parametrize('condition', ['unknown_fs', 'changed_fs', 'changed_inode', 'changed_size'])
-def test_device_drift_does_not_bypass_file_identity(callback_media, monkeypatch, condition):
+@pytest.mark.parametrize(('condition', 'reason'), [
+    ('unknown_fs', '旧关联缺少 filesystem_id'),
+    ('changed_fs', '当前 filesystem_id 与登记值不同'),
+    ('unreadable_fs', '无法读取媒体库根目录的 filesystem_id'),
+    ('changed_inode', '源文件身份已变化'),
+    ('changed_size', '源文件身份已变化'),
+])
+def test_device_drift_does_not_bypass_file_identity(callback_media, monkeypatch, condition, reason):
     source, link, sidecar, torrent_hash, deleted = callback_media
     _register_callback_identity(link, source)
-    monkeypatch.setattr(medialink, 'filesystem_id', lambda path: 'current-fs')
+    monkeypatch.setattr(medialink, 'filesystem_id', lambda path: None if condition == 'unreadable_fs' else 'current-fs')
     with session_scope() as session:
         row = session.get(MediaLink, str(link))
         row.device += 100
-        row.filesystem_id = None if condition == 'unknown_fs' else 'old-fs' if condition == 'changed_fs' else 'current-fs'
+        row.filesystem_id = {'unknown_fs': None, 'changed_fs': 'old-fs'}.get(condition, 'current-fs')
         row.size = source.stat().st_size + (1 if condition == 'changed_size' else 0)
-        if condition == 'changed_inode': row.inode += 1
+        if condition == 'changed_inode':
+            row.inode += 1
     _remove_callback_directory(link, sidecar)
     result = medialink.handle_emby_deleted(str(link))
-    assert result['ignored'] and source.exists() and not deleted
+    assert result['ignored'] and reason in result['reason']
+    assert source.exists() and not deleted
 
 
 def test_storage_backfill_verifies_pair_before_updating_and_allows_future_delete(callback_media, monkeypatch):
+    from app.scheduler import refresh_link_sizes
+
     source, link, sidecar, torrent_hash, deleted = callback_media
     _register_callback_identity(link, source)
     monkeypatch.setattr(medialink, 'filesystem_id', lambda path: 'persistent-fs')
@@ -1781,10 +1791,11 @@ def test_storage_backfill_verifies_pair_before_updating_and_allows_future_delete
         row = session.get(MediaLink, str(link))
         row.device += 100
         row.size = source.stat().st_size
-    assert medialink.refresh_storage_identities()['updated'] == 1
+    refresh_link_sizes()
     with session_scope() as session:
         row = session.get(MediaLink, str(link))
         assert row.filesystem_id == 'persistent-fs' and row.device == source.stat().st_dev
+    assert source.exists() and link.exists() and sidecar.exists() and not deleted
     assert medialink.refresh_storage_identities()['checked'] == 0
     _remove_callback_directory(link, sidecar)
     assert not medialink.handle_emby_deleted(str(link)).get('ignored')
