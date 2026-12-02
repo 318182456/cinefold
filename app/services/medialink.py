@@ -24,6 +24,7 @@ from app.services.scrapemaintenance import guarded as maintenance_guarded
 from app.services.storageidentity import filesystem_id
 
 import os
+import re
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -660,7 +661,7 @@ class torrent_batch:
         return False
 
 
-def _files_for_hashes(hashes: list[str]) -> dict[str, list[str]]:
+def _files_for_hashes(hashes: list[str], *, fresh: bool = False) -> dict[str, list[str]]:
     """取这些种子的文件清单。批作用域内只问下载器一次。
 
     必须按传入的 hash 查而不是枚举下载器全部种子：History 里的 hash 可能
@@ -671,7 +672,7 @@ def _files_for_hashes(hashes: list[str]) -> dict[str, list[str]]:
     逐个种子问而不是一次问全部：合集判定要数每个种子内的正片数，清单混成
     一个列表后，两个单片种子加起来也有 2 部正片，会被误判成合集。
     """
-    cached = _batch_cache["files"] if _batch_cache is not None else {}
+    cached = _batch_cache["files"] if _batch_cache is not None and not fresh else {}
     todo = [h for h in hashes if h.lower() not in cached]
 
     if todo:
@@ -1398,8 +1399,8 @@ def refresh_storage_identities() -> dict:
     return counts
 
 
-def _require_online_library_after_parent_removed(path: Path, row: MediaLink) -> None:
-    """Emby may remove an empty movie/actor directory with the last video.
+def _require_callback_storage(path: Path, row: MediaLink, *, allow_present: bool = False) -> int:
+    """Verify a surviving source and, for a sibling part, its registered hard link.
 
     ASVS 5.3.2: only the exact registered path is eligible; the surviving
     library and original source identity must prove this is not a lost mount
@@ -1407,7 +1408,7 @@ def _require_online_library_after_parent_removed(path: Path, row: MediaLink) -> 
     """
     library = get_settings().medialink_library_path
     if not library or not row.device or not row.inode or not row.source_path:
-        raise _BlockedDeleteCallback('播放目录已消失且缺少存储身份，保留源文件')
+        raise _BlockedDeleteCallback('缺少播放文件的存储身份，保留源文件')
     root = Path(library).absolute()
     try:
         relative = path.relative_to(root)
@@ -1446,8 +1447,20 @@ def _require_online_library_after_parent_removed(path: Path, row: MediaLink) -> 
                 or (storage_id and filesystem_id(source) != storage_id)
                 or (row.size is not None and info.st_size != row.size)):
             raise _BlockedDeleteCallback('源文件身份已变化，保留源文件')
-        if info.st_nlink != 1:
+        expected_links = 1
+        if allow_present:
+            try:
+                linked = path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                if (path == source or not stat.S_ISREG(linked.st_mode)
+                        or (linked.st_dev, linked.st_ino) != (info.st_dev, info.st_ino)):
+                    raise _BlockedDeleteCallback('分集播放文件与登记源文件的硬链接身份不符')
+                expected_links += 1
+        if info.st_nlink != expected_links:
             raise _BlockedDeleteCallback('源文件仍有其他硬链接，可能影片已移动')
+        return expected_links
     except _BlockedDeleteCallback:
         raise
     except (OSError, ValueError) as exc:
@@ -1470,7 +1483,7 @@ def _require_missing_callback_link(link_path, links):
             if path.parent.is_symlink() or not stat.S_ISDIR(path.parent.stat().st_mode):
                 raise _BlockedDeleteCallback('播放目录不可用，无法确认影片已删除')
         except FileNotFoundError:
-            _require_online_library_after_parent_removed(path, links[0])
+            _require_callback_storage(path, links[0])
         except OSError as exc:
             raise _BlockedDeleteCallback('播放目录不可用，无法确认影片已删除') from exc
     except OSError as exc:
@@ -1479,8 +1492,67 @@ def _require_missing_callback_link(link_path, links):
         raise _IgnoredDeleteCallback('播放文件仍存在，可能是媒体库条目重建')
 
 
+_EMBY_CD_PART = re.compile(r'(.+)-CD([1-9][0-9]*)', re.IGNORECASE)
+
+
+def _emby_cd_stack(anchor: MediaLink) -> list[MediaLink]:
+    path = Path(anchor.link_path)
+    match = _EMBY_CD_PART.fullmatch(path.stem)
+    if not match:
+        return [anchor]
+    with session_scope() as session:
+        candidates = list(session.scalars(select(MediaLink).where(MediaLink.code == anchor.code)))
+    parts = []
+    for row in candidates:
+        candidate = Path(row.link_path)
+        if candidate.parent != path.parent or candidate.suffix.lower() not in VIDEO_SUFFIXES:
+            continue
+        part = _EMBY_CD_PART.fullmatch(candidate.stem)
+        if part and part[1] == match[1]:
+            parts.append((int(part[2]), row))
+    if len(parts) <= 1:
+        return [anchor]
+    parts.sort(key=lambda part: part[0])
+    if ([number for number, _ in parts] != list(range(1, len(parts) + 1))
+            or len({row.source_path for _, row in parts}) != len(parts)):
+        raise _BlockedDeleteCallback('分集登记重复或不完整，保留源文件和种子')
+    return [row for _, row in parts]
+
+
+def _require_emby_stack(links: list[MediaLink], anchor: MediaLink) -> dict[str, int]:
+    if links[0].link_path != anchor.link_path:
+        try:
+            _require_missing_callback_link(links[0].link_path, links[:1])
+        except _IgnoredDeleteCallback as exc:
+            raise _BlockedDeleteCallback(f'首分集未确认删除（{exc}），保留整组') from exc
+    return {
+        row.source_path: _require_callback_storage(Path(row.link_path), row, allow_present=index > 0)
+        for index, row in enumerate(links)
+    }
+
+
+def _plan_emby_stack_torrents(
+    hashes: list[str], sources: set[str],
+) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    files = _files_for_hashes(hashes, fresh=True)
+    if not any(sources.issubset(paths) for paths in files.values()):
+        raise _BlockedDeleteCallback('下载器未确认所有分集属于同一种子，保留源文件和种子')
+    delete, keep, selected = [], [], {}
+    for hash_value, paths in files.items():
+        matched = [path for path in paths if path in sources]
+        if not matched:
+            continue
+        if any(Path(path).suffix.lower() in VIDEO_SUFFIXES and path not in sources for path in paths):
+            keep.append(hash_value)
+            selected[hash_value] = matched
+        else:
+            delete.append(hash_value)
+            selected[hash_value] = paths
+    return delete, keep, selected
+
+
 def handle_emby_deleted(link_path: str, dry_run: bool = False) -> dict:
-    """仅对已确认消失的单个播放文件处理外部删除回调。"""
+    """处理已确认消失的播放文件以及经过核验的同一分集组。"""
     from app.services.scrape import _SCRAPE_LOCK
     from app.services.scrapemaintenance import activity, protects_delete, MaintenanceBusy
     try:
@@ -1505,8 +1577,14 @@ def _handle_media_deleted(
     result = DeleteResult(dry_run=dry_run)
 
     links = _lookup_links(link_path=link_path, code=code)
+    anchor = None
+    stack_links = {}
     if require_missing:
         _require_missing_callback_link(link_path, links)
+        anchor = links[0]
+        links = _emby_cd_stack(anchor)
+        if len(links) > 1:
+            stack_links = _require_emby_stack(links, anchor)
     if not links:
         logger.warning(
             f"未找到关联记录，不做任何删除。link_path={link_path!r} code={code!r}"
@@ -1530,9 +1608,8 @@ def _handle_media_deleted(
     # 登记的 source_path 只有影片一个文件，种子里的样品图、说明 txt 得靠这个补全
     #
     # 合集种子（一包几十部片）只删这部片那几个文件，种子留着继续做种其余影片
-    hashes_to_delete, hashes_to_keep, files_by_hash = _plan_torrent_deletion(
-        hashes, {row.source_path for row in links if row.source_path}
-    )
+    plan = _plan_emby_stack_torrents if stack_links else _plan_torrent_deletion
+    hashes_to_delete, hashes_to_keep, files_by_hash = plan(hashes, source_paths)
     torrent_files: list[str] = []
     for paths in files_by_hash.values():
         for p in paths:
@@ -1564,9 +1641,11 @@ def _handle_media_deleted(
         result.sidecars_deleted, result.dirs_deleted = _preview_cleanup(link_paths)
         return result
 
-    if require_missing:
+    if anchor is not None:
         # 下载器查询可能较慢；真正删种/删文件前再次确认没有恢复。
-        _require_missing_callback_link(link_path, links)
+        _require_missing_callback_link(link_path, [anchor])
+        if stack_links:
+            stack_links = _require_emby_stack(links, anchor)
 
     from app.services.deletionhistory import record_deletion
     with record_deletion(links, result, source='emby' if require_missing else 'cleanup',
@@ -1604,9 +1683,9 @@ def _handle_media_deleted(
                     result.errors.append(msg)
                     continue
 
-                if not marked:
+                if not marked or (stack_links and marked != len(files_by_hash[h])):
                     continue
-                if remaining:
+                if remaining or stack_links:
                     result.torrents_kept.append(h)
                     continue
 
@@ -1620,6 +1699,21 @@ def _handle_media_deleted(
                     msg = f"{name} 删除空壳种子 {h} 异常: {exc}"
                     logger.error(msg)
                     result.errors.append(msg)
+
+        if stack_links:
+            if (not set(hashes_to_delete).issubset(result.torrents_deleted)
+                    or not set(hashes_to_keep).issubset(result.torrents_kept)):
+                message = '下载器未确认分集种子已处理，保留源文件和剩余播放文件'
+                logger.warning(f'[{result.code}] {message}')
+                result.errors.append(message)
+                return result
+            try:
+                _require_missing_callback_link(link_path, [anchor])
+                stack_links = _require_emby_stack(links, anchor)
+            except _IgnoredDeleteCallback as exc:
+                logger.warning(f'[{result.code}] 删种后分集文件校验中止清理: {exc}')
+                result.errors.append(str(exc))
+                return result
 
         # 2) 删源文件（占空间的那份），含种子里的全部文件。
         #
@@ -1645,9 +1739,9 @@ def _handle_media_deleted(
             row.link_path for row in links if row.link_path == row.source_path
         }
         allowed_links = 1 + len(link_paths) - len(passthrough_paths)
+        allowed_by_source = stack_links or dict.fromkeys(registered_sources, allowed_links)
         for path in sorted(source_paths):
-            expected = allowed_links if path in registered_sources else 1
-            _delete_file(path, result, expected_links=expected)
+            _delete_file(path, result, expected_links=allowed_by_source.get(path, 1))
 
         # 种子文件删完，任务目录多半空了。只清种子自己那棵目录树，
         # 边界取种子文件的公共父目录 —— 下载根目录下还有别的任务，不能往上爬

@@ -9,9 +9,12 @@ from app.modules.notify import get_notifiers
 from app.modules.notify.telegram import TelegramNotifier
 
 
+def _filename(path: str) -> str:
+    return ' '.join(PurePosixPath(path.replace('\\', '/')).name.split())[:255]
+
+
 def send_emby_delete_result(link_path: str, result: dict) -> None:
-    filename = PurePosixPath(link_path.replace('\\', '/')).name
-    filename = ' '.join(filename.split())[:255]
+    filename = _filename(link_path)
     if result.get('failed'):
         text = f'Emby 联动删除处理异常\n{filename}\n请在 cinefold 删除历史中核对结果。'
     elif result.get('blocked'):
@@ -26,6 +29,9 @@ def send_emby_delete_result(link_path: str, result: dict) -> None:
         )
         if result['torrents_kept']:
             text += f'\n保留做种 {len(result["torrents_kept"])} 个。'
+        if len(result['links_deleted']) > 1:
+            parts = '、'.join(_filename(path)[:100] for path in result['links_deleted'][:5])
+            text += f'\n分集范围共 {len(result["links_deleted"])} 段，{parts}'
         if error_count:
             text += f'\n有 {error_count} 项错误，详情见 cinefold 删除历史。'
 

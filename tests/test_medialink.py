@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1362,6 +1363,155 @@ def test_emby_deleted_file_respects_rebuild_protection(callback_media, monkeypat
     result = medialink.handle_emby_deleted(str(link))
     assert result['ignored'] and '删除保护' in result['reason']
     assert source.exists() and sidecar.exists() and deleted == []
+
+
+@pytest.fixture
+def emby_stack(tmp_path, configure, monkeypatch):
+    from app.modules import downloadclient
+
+    library = tmp_path / 'library'
+    directory = library / 'movies'
+    downloads = tmp_path / 'downloads' / 'release'
+    directory.mkdir(parents=True)
+    downloads.mkdir(parents=True)
+    configure(medialink_library_path=str(library), medialink_delete_enabled=True)
+
+    def register(source, link):
+        source.write_bytes(b'video')
+        os.link(source, link)
+        identity = source.stat()
+        with session_scope() as session:
+            session.add(MediaLink(link_path=str(link), source_path=str(source), code='ABS-001',
+                                  device=identity.st_dev, inode=identity.st_ino, size=identity.st_size))
+
+    first, second = (directory / f'ABS-001-CD{i}.mp4' for i in (1, 2))
+    first_source, second_source = (downloads / f'ABS-001_{i}.mp4' for i in (1, 2))
+    register(first_source, first)
+    register(second_source, second)
+    poster = downloads / 'poster.jpg'
+    poster.write_bytes(b'image')
+    hashes = {'a' * 40: [str(path) for path in (first_source, second_source, poster)]}
+    with session_scope() as session:
+        session.add(History(hash='a' * 40, code='ABS-001', save_path=str(downloads)))
+    deleted, unwanted = [], []
+
+    class Client:
+        def list_torrent_files(self, requested):
+            return hashes.get(requested[0], [])
+
+        def delete_torrent(self, requested, delete_files=False):
+            assert not delete_files
+            deleted.extend(requested)
+            return requested
+
+        def unwant_torrent_files(self, torrent_hash, paths):
+            unwanted.append((torrent_hash, paths))
+            return len(paths), 1
+
+    monkeypatch.setattr(downloadclient, 'list_configured_clients', lambda: ['qbittorrent'])
+    monkeypatch.setattr(downloadclient, 'get_download_client', lambda *args: Client())
+    monkeypatch.setattr(medialink, '_torrent_hashes_by_path', lambda paths: [])
+    return SimpleNamespace(first=first, second=second, first_source=first_source, second_source=second_source,
+                           poster=poster, hashes=hashes, deleted=deleted, unwanted=unwanted, register=register)
+
+
+@pytest.mark.parametrize('second_present', [False, True])
+def test_emby_stacked_movie_deletes_both_registered_parts(emby_stack, monkeypatch, second_present):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+    from app.api.endpoints.webhook import router
+    from app.modules.notify import deletion
+    from app.database.models import DeletionRecord
+
+    case = emby_stack
+    version = case.first.with_name('ABS-001-U-CD2.mp4')
+    version_source = case.first_source.with_name('other-version.mp4')
+    case.register(version_source, version)
+    case.hashes['b' * 40] = [str(version_source)]
+    with session_scope() as session:
+        session.add(History(hash='b' * 40, code='ABS-001', save_path=str(version_source)))
+    nfo = case.second.with_suffix('.nfo')
+    nfo.write_text('<movie/>', encoding='utf-8')
+    case.first.unlink()
+    if not second_present:
+        case.second.unlink()
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    notices = []
+    notifier = SimpleNamespace(send_text_message=lambda text: notices.append(text) or True)
+    monkeypatch.setattr(deletion, 'get_notifiers', lambda: [notifier])
+    payload = {'Event': 'library.deleted', 'Item': {'Path': str(case.first)}}
+    link_paths = [str(case.first), str(case.second)]
+
+    preview = client.post('/webhook/emby?dry_run=true', json=payload).json()['data']
+    assert preview['dry_run'] and preview['links_deleted'] == link_paths
+    assert case.second.exists() == second_present
+    assert case.second_source.exists() and not case.deleted and not notices
+
+    result = client.post('/webhook/emby', json=payload).json()['data']
+    assert result['links_deleted'] == link_paths and not result['errors']
+    assert case.deleted == ['a' * 40] and not case.unwanted
+    assert not any(path.exists() for path in (case.first_source, case.second_source, case.second, case.poster, nfo))
+    assert version.exists() and version_source.exists()
+    with session_scope() as session:
+        assert all(session.get(MediaLink, path) is None for path in link_paths)
+        assert session.get(History, 'b' * 40) is not None
+        audit = session.scalar(select(DeletionRecord).where(DeletionRecord.link_path == str(case.first)))
+        assert audit.status == 'completed' and audit.result['links_deleted'] == link_paths
+    assert len(notices) == 1 and 'Emby 联动删除完成' in notices[0]
+    assert case.first.name in notices[0] and case.second.name in notices[0]
+    assert client.post('/webhook/emby', json=payload).json()['data']['ignored']
+    assert len(notices) == 1
+
+
+@pytest.mark.parametrize('reason', ['first_present', 'unproven_torrent', 'changed_link', 'other_hardlink'])
+def test_emby_stack_requires_complete_identity_before_cleanup(emby_stack, reason):
+    case = emby_stack
+    requested = case.second if reason == 'first_present' else case.first
+    requested.unlink()
+    if reason == 'unproven_torrent':
+        case.hashes['a' * 40].remove(str(case.second_source))
+    if reason == 'changed_link':
+        case.second.unlink()
+        case.second.write_bytes(b'other')
+    if reason == 'other_hardlink':
+        os.link(case.second_source, case.second_source.with_name('other-link.mp4'))
+
+    result = medialink.handle_emby_deleted(str(requested))
+    assert result['ignored'] and result['blocked']
+    assert case.first_source.exists() and case.second_source.exists() and case.poster.exists()
+    assert not case.deleted and not case.unwanted
+
+
+def test_emby_stack_preserves_other_video_in_same_seed(emby_stack):
+    case = emby_stack
+    other = case.poster.with_name('another-movie.mp4')
+    other.write_bytes(b'another movie')
+    case.hashes['a' * 40].append(str(other))
+    case.first.unlink()
+
+    result = medialink.handle_emby_deleted(str(case.first))
+    assert not result['errors'] and not case.deleted
+    assert case.unwanted == [('a' * 40, [str(case.first_source), str(case.second_source)])]
+    assert not any(path.exists() for path in (case.first_source, case.second_source, case.second))
+    assert other.exists() and case.poster.exists()
+
+
+def test_emby_stack_keeps_files_when_downloader_cannot_remove_seed(emby_stack, monkeypatch):
+    from app.modules import downloadclient
+
+    case = emby_stack
+    client = downloadclient.get_download_client('qbittorrent')
+    monkeypatch.setattr(client, 'delete_torrent', lambda *args, **kwargs: [])
+    monkeypatch.setattr(downloadclient, 'get_download_client', lambda *args: client)
+    case.first.unlink()
+
+    result = medialink.handle_emby_deleted(str(case.first))
+    assert result['errors'] and not result['files_deleted'] and not case.deleted
+    assert all(path.exists() for path in (case.first_source, case.second_source, case.second, case.poster))
 
 
 def test_delete_refuses_source_with_external_hardlink(linked, tmp_path):
