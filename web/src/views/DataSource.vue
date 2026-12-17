@@ -16,7 +16,7 @@ const items = ref([])
 const removed = ref([])
 const loading = ref(false)
 const hasLoaded = ref(false)
-const checking = ref('')
+const checking = ref(new Set())
 const checkingAll = ref(false)
 const editing = ref(null)
 const draft = ref({})
@@ -145,22 +145,36 @@ async function toggle(item) {
   }
 }
 
+function isChecking(item) {
+  return checking.value.has(item.key) || (checkingAll.value && item.enabled)
+}
+
 async function check(item) {
-  checking.value = item.key
+  if (isChecking(item)) return
+  checking.value.add(item.key)
   try {
     const data = await checkDataSource(item.key)
-    item.status = data.status
-    item.status_message = data.message
+    // 保存设置可能刷新列表，按源标识更新当前卡片。
+    const current = items.value.find(row => row.key === item.key)
+    if (!current || current.host !== item.host) return
+    current.status = data.status
+    current.status_message = data.message
     if (data.status === 'ok') toast.success(`${item.name} 连通正常`)
     else toast.error(`${item.name}：${data.message}`)
   } catch (err) {
-    toast.error(err.message)
+    const current = items.value.find(row => row.key === item.key)
+    if (current && current.host === item.host) {
+      current.status = ''
+      current.status_message = '测试请求未完成，请重试'
+    }
+    toast.error(item.name + '：' + err.message)
   } finally {
-    checking.value = ''
+    checking.value.delete(item.key)
   }
 }
 
 async function checkAll() {
+  if (checkingAll.value || checking.value.size) return
   checkingAll.value = true
   try {
     const data = await checkAllDataSources()
@@ -340,7 +354,7 @@ onMounted(load)
       </button>
       <button
         class="btn-ghost px-3 py-1.5 text-xs"
-        :disabled="checkingAll"
+        :disabled="checkingAll || checking.size > 0"
         @click="checkAll"
       >
         {{ checkingAll ? '测试中…' : '测试全部' }}
@@ -368,10 +382,10 @@ onMounted(load)
           <p class="break-all text-xs text-gray-500">{{ item.host }}</p>
           <div class="flex flex-wrap items-center gap-2">
             <button class="btn-ghost" @click="open(item)">设置</button>
-            <button class="btn-ghost" :disabled="!!checking" @click="check(item)">{{ checking === item.key ? '测试中…' : '测试连接' }}</button>
+            <button class="btn-ghost" :disabled="isChecking(item)" @click="check(item)">{{ isChecking(item) ? '测试中…' : '测试连接' }}</button>
             <button v-if="item.key !== 'wikidata' && portraits.length > 1" class="btn-ghost" :disabled="reordering"
               @click="move(item, portraits.indexOf(item) ? -1 : 1)">{{ portraits.indexOf(item) ? '上移' : '下移' }}</button>
-            <span role="status" class="text-xs text-gray-500">{{ STATUS[item.status].text }} {{ item.status_message }}</span>
+            <span v-if="!isChecking(item)" role="status" class="text-xs text-gray-500">{{ STATUS[item.status].text }} {{ item.status_message }}</span>
           </div>
         </article>
         <p v-if="!actors.length" class="text-sm text-gray-500">暂无演员源，请检查服务版本或恢复已移除的源。</p>
@@ -460,10 +474,10 @@ onMounted(load)
               </span>
               <button
                 class="btn-ghost ml-auto px-2 py-0.5 text-[11px]"
-                :disabled="checking === item.key"
+                :disabled="isChecking(item)"
                 @click.stop="check(item)"
               >
-                {{ checking === item.key ? '测试中' : '测试' }}
+                {{ isChecking(item) ? '测试中' : '测试' }}
               </button>
               <button
                 v-if="!item.protected"
@@ -475,7 +489,7 @@ onMounted(load)
               </button>
             </div>
 
-            <p v-if="item.status_message" class="text-[11px] text-gray-600">
+            <p v-if="!isChecking(item) && item.status_message" class="text-[11px] text-gray-600">
               {{ item.status_message }}
             </p>
           </div>
@@ -515,14 +529,14 @@ onMounted(load)
               </button>
               <button
                 class="btn-ghost ml-auto shrink-0 px-2 py-0.5 text-[11px]"
-                :disabled="checking === item.key"
+                :disabled="isChecking(item)"
                 @click.stop="check(item)"
               >
-                {{ checking === item.key ? '测试中' : '测试' }}
+                {{ isChecking(item) ? '测试中' : '测试' }}
               </button>
             </div>
             <p class="truncate text-[11px] text-gray-500">{{ item.host }}</p>
-            <p v-if="item.status_message" class="text-[11px] text-gray-600">
+            <p v-if="!isChecking(item) && item.status_message" class="text-[11px] text-gray-600">
               {{ item.status_message }}
             </p>
           </div>
@@ -561,10 +575,10 @@ onMounted(load)
               </span>
               <button
                 class="btn-ghost ml-auto shrink-0 px-2 py-0.5 text-[11px]"
-                :disabled="checking === item.key"
+                :disabled="isChecking(item)"
                 @click.stop="check(item)"
               >
-                {{ checking === item.key ? '测试中' : '测试' }}
+                {{ isChecking(item) ? '测试中' : '测试' }}
               </button>
               <button
                 v-if="!item.protected"
@@ -579,7 +593,7 @@ onMounted(load)
             <div v-if="item.bypass_first">
               <span class="badge bg-amber-950 text-amber-300">需过盾</span>
             </div>
-            <p v-if="item.status_message" class="text-[11px] text-gray-600">
+            <p v-if="!isChecking(item) && item.status_message" class="text-[11px] text-gray-600">
               {{ item.status_message }}
             </p>
           </div>
