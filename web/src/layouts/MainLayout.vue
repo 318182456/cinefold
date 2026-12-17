@@ -57,6 +57,8 @@ const destinations = [
       { name: 'Logs', label: '日志', icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
       { name: 'DataSource', label: '数据源', icon: 'M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9' },
       { name: 'WatchDir', label: '监控目录', icon: 'M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z' },
+      { name: 'Wash', label: '智能洗版', icon: 'M4 7h9m4 0h3M4 17h3m4 0h9M17 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0' },
+      { name: 'Trash', label: '回收站', icon: 'M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7' },
       { name: 'Scrape', label: '入库管理', icon: 'M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z' },
       { name: 'Config', label: '设置', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z' },
       { name: 'Profile', label: '账户', icon: 'M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z' },
@@ -69,22 +71,29 @@ function workspace(name, label, pages = []) {
   return { ...allDestinations.find(item => item.name === name), label,
     pages: pages.map(([name, label]) => ({ name, label })) }
 }
-const groups = [{ title: '工作区', items: [
-  workspace('Dashboard', '看板'),
-  workspace('Library', '媒体库', [['Library', '影片与片单'], ['LibraryInsights', '分析与播放日历']]),
-  workspace('Subscribe', '订阅与下载', [['Subscribe', '订阅列表'], ['Downloads', '下载管理与历史'], ['SubscriptionRules', '条件与方案']]),
-  workspace('Search', '发现', [['Search', '搜索'], ['Resources', '资源库'], ['Rank', '榜单'], ['Hot', '推荐'], ['Actors', '演员'], ['Brands', '厂牌']]),
-  workspace('Scrape', '入库管理'),
-  workspace('Logs', '运行记录', [['Logs', '日志'], ['Task', '任务'], ['DeletionHistory', '删除历史']]),
-  workspace('Config', '设置', [['Config', '系统配置'], ['ToolConnections', '工具接入'], ['DataSource', '数据源'], ['Maintenance', '维护'], ['Profile', '账户']]),
-] }]
-const workspaces = groups[0].items
 const navigationGroups = [
-  { title: '工作区', items: workspaces.slice(0, 3) },
-  { title: '探索与整理', items: workspaces.slice(3, 5) },
-  { title: '管理', items: workspaces.slice(5) },
+  { title: '工作区', items: [
+    workspace('Dashboard', '看板'),
+    workspace('Library', '媒体库', [['Library', '影片与片单'], ['LibraryInsights', '分析与播放日历']]),
+    workspace('Subscribe', '订阅与下载', [['Subscribe', '订阅列表'], ['Downloads', '下载管理与历史'], ['SubscriptionRules', '条件与方案']]),
+  ] },
+  { title: '探索与整理', items: [
+    workspace('Search', '发现', [['Search', '搜索'], ['Resources', '资源库'], ['Rank', '榜单'], ['Hot', '推荐'], ['Actors', '演员'], ['Brands', '厂牌']]),
+    workspace('Actors', '演员管理'),
+    workspace('Scrape', '入库管理'),
+    workspace('Wash', '智能洗版'),
+    workspace('Trash', '回收站'),
+  ] },
+  { title: '管理', items: [
+    workspace('Logs', '运行记录', [['Logs', '日志'], ['Task', '任务'], ['DeletionHistory', '删除历史']]),
+    workspace('Config', '设置', [['Config', '系统配置'], ['ToolConnections', '工具接入'], ['DataSource', '数据源'], ['Maintenance', '维护'], ['Profile', '账户']]),
+  ] },
 ]
-const activeWorkspace = computed(() => workspaces.find(item => item.name === route.name || item.pages.some(page => page.name === route.name)))
+
+const workspaces = navigationGroups.flatMap(group => group.items)
+// 演员管理也保留在「发现」里，侧栏优先高亮独立入口。
+const activeWorkspace = computed(() => workspaces.find(item => item.name === route.name)
+  || workspaces.find(item => item.pages.some(page => page.name === route.name)))
 const mobileDestinations = [
   { name: 'Dashboard', label: '总览', icon: 'grid', workspace: 'Dashboard' },
   { name: 'Library', label: '媒体库', icon: 'library', workspace: 'Library' },
@@ -167,7 +176,7 @@ onMounted(async () => {
     <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <header class="app-header flex shrink-0 items-center gap-3">
         <button ref="menuButton" class="icon-button lg:hidden" aria-label="打开导航菜单" :aria-expanded="menuOpen" @click="menuOpen = true"><AppIcon name="menu" /></button>
-        <div class="flex min-w-0 items-center gap-2 text-xs"><span class="hidden text-gray-500 sm:inline">{{ activeWorkspace?.label === '看板' ? '工作区' : activeWorkspace?.label || '工作区' }}</span><AppIcon name="chevron" :size="12" class="hidden text-gray-700 sm:block" /><h1 class="truncate text-sm font-medium text-gray-200">{{ route.name === 'Dashboard' ? '总览' : route.meta.title }}</h1></div>
+        <div class="flex min-w-0 items-center gap-2 text-xs"><template v-if="activeWorkspace?.label !== route.meta.title"><span class="hidden text-gray-500 sm:inline">{{ activeWorkspace?.label === '看板' ? '工作区' : activeWorkspace?.label || '工作区' }}</span><AppIcon name="chevron" :size="12" class="hidden text-gray-700 sm:block" /></template><h1 class="truncate text-sm font-medium text-gray-200">{{ route.name === 'Dashboard' ? '总览' : route.meta.title }}</h1></div>
         <div class="ml-auto flex shrink-0 items-center gap-2"><CommandMenu /><span class="header-divider" /><PrivacyToggle /></div>
       </header>
       <main class="workspace-main flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

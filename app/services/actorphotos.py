@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from sqlalchemy import select
 from app.database.models import Actor, ActorProfile, Cache
 from app.database.session import session_scope
+from app.modules.ladysite.transport import FetchBudget, FetchCancelled
+from app.services import actorproviders
 from app.utils.actornames import normalize, valid, names as clean_names, presentation
 
 _LOCK = threading.RLock()
@@ -84,18 +86,64 @@ def _fetch(name):
         data = (cached.data or {}) if cached else {}
         aliases = [*clean_names(actor.name_2 if actor else ''), *clean_names(data.get('aliases'))]
         lookup = presentation(name, aliases, data.get('native_name', ''))['display_name']
-    return get_actor_identity(lookup)
+        need_photo = not (data.get('photo_locked') or data.get('photo') or (actor and actor.photo))
+    if need_photo:
+        try:
+            with FetchBudget(time.perf_counter() + 18).activate():
+                photo = actorproviders.first_photo(lookup)
+            if photo and not presentation(name, aliases, data.get('native_name', ''))['needs_name_lookup']:
+                return {'photo': photo}
+        except FetchCancelled:
+            photo = ''
+    else:
+        photo = ''
+    identity = get_actor_identity(lookup) or {}
+    if photo:
+        identity['photo'] = photo
+    return identity
 
 
 def _profile(name):
     from app.modules.ladysite.sources import get_source
-    from app.modules.ladysite.transport import FetchBudget
     from app.services import actorprofile
-    if not (get_source('javdb') or {}).get('enabled'):
-        raise ValueError('JavDB 数据源未启用')
-    with FetchBudget(time.perf_counter() + 35).activate():
-        payload = actorprofile._fetch(name, 1, '')
-    return {**payload, 'items': []}
+    from loguru import logger
+    with session_scope() as session:
+        actor = session.get(Actor, name)
+        cached = session.get(ActorProfile, name)
+        local = dict(cached.data or {}) if cached else {}
+        need_photo = not (local.get('photo_locked') or local.get('photo') or (actor and actor.photo))
+
+    payload = {}
+    if (get_source('javdb') or {}).get('enabled'):
+        try:
+            with FetchBudget(time.perf_counter() + 35).activate():
+                payload = dict(actorprofile._fetch(name, 1, '') or {})
+        except Exception as exc:
+            logger.warning(f'JavDB 演员资料请求失败：{type(exc).__name__}')
+    payload.pop('items', None)
+    if need_photo:
+        try:
+            with FetchBudget(time.perf_counter() + 18).activate():
+                photo = actorproviders.first_photo(name)
+            if photo:
+                payload['photo'] = photo
+        except FetchCancelled:
+            pass
+    fields = ('birthday', 'height', 'description')
+    if any(not (local.get(k) or payload.get(k)) for k in fields) and actorproviders.enabled(['wikidata']):
+        try:
+            with FetchBudget(time.perf_counter() + 20).activate():
+                wiki = actorproviders.lookup('wikidata', name)
+        except FetchCancelled:
+            wiki = {}
+        # 同名异人不拼接。作品翻页仍须使用原始 JavDB/Avbase 地址。
+        birthday = local.get('birthday') or payload.get('birthday')
+        if not birthday or not wiki.get('birthday') or str(birthday).replace('/', '-') == wiki['birthday']:
+            for key in fields:
+                if wiki.get(key) and not local.get(key) and not payload.get(key):
+                    payload[key] = wiki[key]
+                    payload['wikidata_url'] = wiki.get('source_url', '')
+    return payload
 
 
 def _run(names, profiles=False):
@@ -125,11 +173,11 @@ def _run(names, profiles=False):
                             cached = ActorProfile(name=name, data={})
                             session.add(cached)
                         data = dict(cached.data or {})
-                        if identity and not data.get('aliases_locked'):
+                        if identity.get('name') and not data.get('aliases_locked'):
                             data['aliases'] = clean_names([*clean_names(data.get('aliases')), *clean_names(identity.get('aliases')), identity.get('name', '')])
                             data['native_name'] = identity.get('name', '')
                         data.update(photo_checked_at=time.time(), photo_error='' if photo else '未找到精确匹配头像，请更新 JavDB 档案或检查数据源')
-                        if photo and not data.get('photo_locked'):
+                        if photo and not data.get('photo_locked') and not data.get('photo'):
                             data['photo'] = photo
                             actor = session.get(Actor, name)
                             if actor is None:

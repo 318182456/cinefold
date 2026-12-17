@@ -1,4 +1,5 @@
 <script setup>
+import { useRoute } from 'vue-router'
 import PagePanel from '@/components/PagePanel.vue'
 import { computed, onMounted, ref } from 'vue'
 import {
@@ -8,6 +9,8 @@ import {
 import { useToast } from '@/composables/useToast'
 import LoadingBlock from '@/components/LoadingBlock.vue'
 
+const route = useRoute()
+const actorTab = computed(() => route.query.tab === 'actors')
 const toast = useToast()
 const items = ref([])
 const removed = ref([])
@@ -45,9 +48,11 @@ const usable = computed(
 )
 // 字幕源单列一区：它们不参与番号检索，混在一起会让人误解
 const subtitles = computed(() => items.value.filter(isSubtitle).sort(byPriority))
+const actors = computed(() => items.value.filter(i => i.kind === 'actor').sort(byPriority))
+const portraits = computed(() => actors.value.filter(i => i.key !== 'wikidata'))
 const registered = computed(
   () => items.value.filter(
-    (i) => !isSubtitle(i) && (!i.has_parser || !i.in_detail),
+    (i) => !isSubtitle(i) && i.kind !== 'actor' && (!i.has_parser || !i.in_detail),
   ),
 )
 
@@ -184,8 +189,7 @@ const dragKey = ref('')
 const dropKey = ref('')
 
 /** 把 keys 的顺序写进本地 priority 并同步到后端。 */
-async function applyOrder(keys) {
-  const list = usable.value
+async function applyOrder(keys, list = usable.value) {
   // 先在本地改 priority，usable 是按它排序的计算属性，页面立刻响应；
   // 失败时 load() 拉回真实顺序。起点沿用这一组现有的最小值，
   // 与后端一致，避免把整组顶到其他源前面
@@ -253,14 +257,14 @@ async function onDrop(target) {
 /** 键盘挪动。拖拽对键盘与读屏用户不可达，保留一条等价路径。 */
 async function move(item, offset) {
   if (reordering.value) return
-  const list = usable.value
+  const list = item.kind === 'actor' ? portraits.value : usable.value
   const from = list.findIndex((i) => i.key === item.key)
   const to = from + offset
   if (from < 0 || to < 0 || to >= list.length) return
 
   const keys = list.map((i) => i.key)
   keys.splice(to, 0, ...keys.splice(from, 1))
-  await applyOrder(keys)
+  await applyOrder(keys, list)
 }
 
 const editingItem = computed(
@@ -320,7 +324,14 @@ onMounted(load)
 
 <template>
   <PagePanel header-label="数据源选项" content-class="space-y-4">
-    <template #header>
+    <template #navigation>
+      <nav class="flex gap-2" aria-label="数据源类型">
+        <RouterLink v-for="tab in [{ name: '影片与其他', key: '' }, { name: '演员数据源', key: 'actors' }]"
+          :key="tab.key" :to="{ name: 'DataSource', query: tab.key ? { tab: tab.key } : {} }"
+          :class="actorTab === !!tab.key ? 'btn-primary' : 'btn-ghost'">{{ tab.name }}</RouterLink>
+      </nav>
+    </template>
+    <template v-if="!actorTab" #header>
 
     <div class="flex flex-wrap items-center gap-2">
       <p class="text-xs text-gray-500">点击卡片可改地址、请求间隔与 Cookie</p>
@@ -342,6 +353,30 @@ onMounted(load)
     <LoadingBlock v-if="loading && !hasLoaded" :rows="4" />
 
     <template v-else>
+      <section v-if="actorTab" class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-lg font-medium">演员数据源</h2>
+          <RouterLink :to="{ name: 'Actors' }" class="text-xs text-brand">前往演员管理 →</RouterLink>
+        </div>
+        <p class="text-xs text-gray-500">补头像时按顺序查找，未命中再尝试影片站点。补齐资料只填缺项，保留已锁定头像。</p>
+        <article v-for="item in [...portraits, ...actors.filter(i => i.key === 'wikidata')]" :key="item.key" class="card space-y-2">
+          <div class="flex flex-wrap items-center gap-3">
+            <h3 class="font-medium">{{ item.name }}</h3>
+            <span class="text-xs text-gray-500">{{ item.key === 'wikidata' ? '生日、身高和简介' : '头像 · 第 ' + (portraits.indexOf(item) + 1) + ' 顺位' }}</span>
+            <button role="switch" :aria-checked="item.enabled" :aria-label="item.name" class="btn-ghost ml-auto" @click="toggle(item)">{{ item.enabled ? '已启用' : '已停用' }}</button>
+          </div>
+          <p class="break-all text-xs text-gray-500">{{ item.host }}</p>
+          <div class="flex flex-wrap items-center gap-2">
+            <button class="btn-ghost" @click="open(item)">设置</button>
+            <button class="btn-ghost" :disabled="!!checking" @click="check(item)">{{ checking === item.key ? '测试中…' : '测试连接' }}</button>
+            <button v-if="item.key !== 'wikidata' && portraits.length > 1" class="btn-ghost" :disabled="reordering"
+              @click="move(item, portraits.indexOf(item) ? -1 : 1)">{{ portraits.indexOf(item) ? '上移' : '下移' }}</button>
+            <span role="status" class="text-xs text-gray-500">{{ STATUS[item.status].text }} {{ item.status_message }}</span>
+          </div>
+        </article>
+        <p v-if="!actors.length" class="text-sm text-gray-500">暂无演员源，请检查服务版本或恢复已移除的源。</p>
+      </section>
+      <template v-else>
       <!-- 已接入抓取的源 -->
       <div class="space-y-2">
         <p class="text-xs text-gray-500">
@@ -552,6 +587,7 @@ onMounted(load)
       </div>
 
       <!-- 已删除的内置源，随时可以找回来 -->
+      </template>
       <div v-if="removed.length" class="space-y-2 border-t border-gray-800 pt-4">
         <p class="text-xs text-gray-500">已删除的内置源（恢复会重置为默认配置）</p>
         <div class="flex flex-wrap gap-2">
@@ -625,7 +661,7 @@ onMounted(load)
           </label>
         </div>
 
-        <div>
+        <div v-if="editingItem?.kind !== 'actor'">
           <label class="label">番号规则</label>
           <input
             v-model="draft.code_rule"

@@ -38,12 +38,16 @@ async function fillProfiles() {
   profileBatchBusy.value = true
   photoError.value = ''
   try {
-    photos.value = await http.post('/actors/photos', { names: items.value.map(row => row.name), profiles: true })
+    photos.value = await http.post('/actors/photos', { names: selectedName.value ? [actorName.value] : items.value.map(row => row.name), profiles: true })
     if (photos.value.running) {
-      if (!photos.value.profiles) toast.info('已有头像任务正在运行，请完成后重试')
+      if (!photos.value.profiles || (selectedName.value && !photos.value.names?.includes(actorName.value))) {
+        toast.info('已有其他演员任务正在运行，请完成后重试')
+      }
       schedulePhotoPoll()
     }
-    else if (photos.value.skipped) toast.success('本页演员资料已齐全')
+    else if (photos.value.skipped) toast.success(selectedName.value ? '该演员资料已齐全' : '本页演员资料已齐全')
+    else if (selectedName.value) await loadProfile()
+    else await loadDirectory()
   } catch (err) { photoError.value = err.message }
   finally { profileBatchBusy.value = false }
 }
@@ -128,16 +132,16 @@ async function loadDirectory() {
   loading.value = true; directoryError.value = ''
   try {
     const result = await listActors({ keyword: keyword.value.trim(), page: directoryPage.value,
-      size: PAGE_SIZE, subscribed: directoryMode.value === 'subscribed' })
+      size: PAGE_SIZE, subscribed: directoryMode.value === 'subscribed', missing_photo: directoryMode.value === 'missing' })
     if (disposed || id !== directoryRequest) return
     items.value = result.items || []; directoryTotal.value = result.total || 0
     if (directoryPage.value > directoryPages.value) { directoryPage.value = directoryPages.value; await loadDirectory() }
-    else if (!selectedName.value) fillPhotos()
+    else if (!selectedName.value && directoryMode.value !== 'missing') fillPhotos()
   } catch (err) { if (!disposed && id === directoryRequest) directoryError.value = err.message }
   finally { if (!disposed && id === directoryRequest) loading.value = false }
 }
 function searchDirectory() { directoryPage.value = 1; items.value = []; directoryTotal.value = 0; loadDirectory() }
-function setDirectoryMode(mode) { router.push({ query: { ...route.query, mode: mode === 'subscribed' ? 'subscribed' : undefined } }) }
+function setDirectoryMode(mode) { router.push({ query: { ...route.query, mode: mode === 'all' ? undefined : mode } }) }
 function turnDirectoryPage(step) {
   directoryPage.value = Math.min(directoryPages.value, Math.max(1, directoryPage.value + step)); items.value = []; loadDirectory()
 }
@@ -152,7 +156,7 @@ async function openSearchProfile() {
   loading.value = true; directoryError.value = ''; directoryPage.value = 1
   try {
     const result = await listActors({ keyword: value, page: 1, size: PAGE_SIZE,
-      subscribed: directoryMode.value === 'subscribed' })
+      subscribed: directoryMode.value === 'subscribed', missing_photo: directoryMode.value === 'missing' })
     if (disposed || id !== directoryRequest) return
     items.value = result.items || []; directoryTotal.value = result.total || 0
     const normalize = name => String(name || '').normalize('NFKC').replace(/\s+/g, '').toLocaleLowerCase()
@@ -298,25 +302,29 @@ watch(() => route.query.name, (value, old) => {
   sync.value = { running: false, phase: 'idle', imported: 0, error: '' }
   if (selectedName.value) loadProfile()
 }, { immediate: true })
-watch(() => route.query.mode, value => { directoryMode.value = value === 'subscribed' ? 'subscribed' : 'all'; searchDirectory() }, { immediate: true })
+watch(() => route.query.mode, value => { directoryMode.value = ['subscribed', 'missing'].includes(value) ? value : 'all'; searchDirectory() }, { immediate: true })
 onUnmounted(() => { disposed = true; clearTimeout(photoTimer); directoryRequest += 1; profileRequest += 1; refreshRequest += 1; batchRequest += 1; stopSyncPolling() })
 </script>
 
 <template>
   <PagePanel ref="panel" content-class="space-y-5">
     <div v-if="photos.running || photos.done || photoError" class="flex flex-wrap items-center gap-3 rounded-lg bg-gray-800/40 p-3 text-xs text-gray-400">
-      <span v-if="photos.profiles">JavDB 资料补齐 · {{ photos.running ? '进行中' : '已结束' }} {{ photos.done }}/{{ photos.total }} · 成功 {{ photos.ok }}，失败 {{ photos.failed }}</span>
+      <span v-if="photos.profiles">多源资料补齐 · {{ photos.running ? '进行中' : '已结束' }} {{ photos.done }}/{{ photos.total }} · 成功 {{ photos.ok }}，失败 {{ photos.failed }}</span>
       <span v-else>{{ photos.running ? '后台补全姓名与头像' : '姓名与头像补全结果' }} · {{ photos.done || 0 }}/{{ photos.total || 0 }} · 头像成功 {{ photos.ok || 0 }} · 头像未找到 {{ photos.failed || 0 }}</span>
       <span v-if="photos.updated_at">更新于 {{ new Date(photos.updated_at * 1000).toLocaleTimeString() }}</span>
       <span v-if="photos.error" class="text-amber-400">{{ photos.error }}</span>
-      <span v-if="photos.profiles && photos.failed" class="text-amber-400">未补齐 {{ photos.results.filter(v => !v.ok).map(v => v.name).join('、') }}，请检查 JavDB 来源后重试</span>
+      <span v-if="photos.profiles && photos.failed" class="text-amber-400">未补齐 {{ photos.results.filter(v => !v.ok).map(v => v.name).join('、') }}，请检查演员数据源后重试</span>
       <span v-if="photoError"  class="text-amber-400">{{ photoError }}</span>
       <button v-if="!photos.profiles" class="text-brand disabled:opacity-40" :disabled="photos.running || photoBusy" @click="fillPhotos(true)">重试当前姓名与头像补全</button>
     </div>
     <template v-if="!selectedName">
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div><h1 class="text-lg font-medium text-gray-200">演员目录</h1><p class="mt-1 text-xs text-gray-500">查看本地演员与已同步作品，订阅演员可继续追踪新作品。</p></div>
-        <div class="flex gap-2"><button class="btn-ghost !text-xs" :class="directoryMode === 'all' ? 'text-brand' : ''" :aria-pressed="directoryMode === 'all'" @click="setDirectoryMode('all')">全部演员</button><button class="btn-ghost !text-xs" :class="directoryMode === 'subscribed' ? 'text-brand' : ''" :aria-pressed="directoryMode === 'subscribed'" @click="setDirectoryMode('subscribed')">我的订阅</button></div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button v-for="(label, key) in { all: '全部演员', subscribed: '我的订阅', missing: '缺头像' }" :key="key"
+            :class="directoryMode === key ? 'btn-primary' : 'btn-ghost'" :aria-pressed="directoryMode === key" @click="setDirectoryMode(key)">{{ label }}</button>
+          <RouterLink class="text-xs text-brand" :to="{ name: 'DataSource', query: { tab: 'actors' } }">演员数据源 →</RouterLink>
+        </div>
       </div>
       <form class="flex flex-wrap gap-2" @submit.prevent="searchDirectory">
         <input v-model="keyword" class="input min-w-40 flex-1" placeholder="输入部分姓名或别名即可搜索" aria-label="搜索演员姓名或别名" maxlength="200" />
@@ -338,23 +346,23 @@ onUnmounted(() => { disposed = true; clearTimeout(photoTimer); directoryRequest 
           </div>
         </article>
       </div>
-      <EmptyState v-else :text="directoryError ? '暂时无法读取演员目录' : keyword ? '没有匹配的本地演员' : directoryMode === 'subscribed' ? '还没有订阅演员' : '本地还没有演员资料'" hint="输入完整演员名可直接打开档案，再选择来源更新资料和作品。" />
+      <EmptyState v-else :text="directoryError ? '暂时无法读取演员目录' : keyword ? '没有匹配的本地演员' : directoryMode === 'missing' ? '没有缺少头像的演员' : directoryMode === 'subscribed' ? '还没有订阅演员' : '本地还没有演员资料'" hint="输入完整演员名可直接打开档案，再选择来源更新资料和作品。" />
       <div v-if="directoryTotal" class="flex items-center justify-end gap-3 text-xs text-gray-500"><span>{{ directoryTotal }} 位演员 · {{ directoryPage }} / {{ directoryPages }} 页</span><button class="btn-ghost !text-xs" :disabled="loading || directoryPage <= 1" @click="turnDirectoryPage(-1)">上一页</button><button class="btn-ghost !text-xs" :disabled="loading || directoryPage >= directoryPages" @click="turnDirectoryPage(1)">下一页</button></div>
       <details class="card space-y-3"><summary class="cursor-pointer text-sm text-gray-400">按姓名添加演员订阅</summary><div class="flex flex-col gap-2 pt-3 sm:flex-row"><input v-model="newName" class="input sm:flex-1" placeholder="演员姓名" aria-label="订阅演员姓名" @keyup.enter="addSubscription" /><input v-model="newDate" type="date" class="input sm:!w-44" aria-label="订阅起始日期，可选" /><button class="btn-primary" :disabled="!newName.trim() || isSubscriptionBusy(newName.trim())" @click="addSubscription">添加订阅</button></div><p class="text-xs text-gray-600">可选起始日期，只追踪该日期之后发行的作品。</p></details>
     </template>
     <template v-else>
-      <div class="flex flex-wrap items-center justify-between gap-3"><button class="text-xs text-brand" @click="backToDirectory">← 返回演员目录</button><button class="btn-ghost !text-xs" :disabled="profileLoading" @click="loadProfile">刷新本地档案</button></div>
+      <div class="flex flex-wrap items-center justify-between gap-3"><button class="text-xs text-brand" @click="backToDirectory">← 返回演员目录</button><div class="flex flex-wrap gap-2"><button class="btn-ghost !text-xs" :disabled="profileLoading || photos.running || profileBatchBusy || sync.running" @click="fillProfiles">补齐此人资料</button><button class="btn-ghost !text-xs" :disabled="profileLoading" @click="loadProfile">刷新本地档案</button></div></div>
       <MobileSection title="演员资料与操作" :summary="actorDisplayName" class="sm:card">
-        <div class="flex gap-3 sm:items-start sm:gap-4">
+        <div class="flex flex-wrap gap-3 sm:items-start sm:gap-4">
           <div class="h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-gray-800 sm:h-28 sm:w-28"><PrivateImage :src="actor.photo ? proxyImage(actor.photo) : ''" :alt="actorDisplayName" fallback-text="暂无照片" img-class="h-full w-full object-cover" /></div>
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2"><h1 class="break-all text-xl font-medium text-gray-200">{{ actorDisplayName }}</h1><span v-if="actor.subscribed" class="rounded bg-brand/10 px-2 py-0.5 text-[10px] text-brand">已订阅新作</span></div>
             <p v-if="actorAliases.length" class="mt-2 break-all text-xs text-gray-400">别名 · {{ actorAliases.join(' / ') }}</p>
             <dl v-if="fields.length" class="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs"><div v-for="field in fields" :key="field.label" class="flex gap-2"><dt class="text-gray-500">{{ field.label }}</dt><dd class="text-gray-300">{{ field.value }}</dd></div></dl>
             <p v-if="actor.description" class="mt-3 whitespace-pre-line break-words text-xs leading-relaxed text-gray-400">{{ actor.description }}</p>
-            <div class="mt-3 flex flex-wrap gap-3 text-[11px] text-gray-500"><span v-if="actor.updated_at">资料更新 {{ String(actor.updated_at).replace('T', ' ') }}</span><a v-if="sourceUrl" :href="sourceUrl" target="_blank" rel="noopener noreferrer" class="text-brand">{{ sourceUrl.includes('avbase.net') ? 'Avbase' : 'JavDB' }} 演员来源 ↗</a></div>
+            <div class="mt-3 flex flex-wrap gap-3 text-[11px] text-gray-500"><span v-if="actor.updated_at">资料更新 {{ String(actor.updated_at).replace('T', ' ') }}</span><a v-if="sourceUrl" :href="sourceUrl" target="_blank" rel="noopener noreferrer" class="text-brand">{{ sourceUrl.includes('avbase.net') ? 'Avbase' : 'JavDB' }} 演员来源 ↗</a><a v-if="/^https:\/\/www\.wikidata\.org\/wiki\/Q[1-9]\d*$/.test(actor.wikidata_url)" :href="actor.wikidata_url" target="_blank" rel="noopener noreferrer" class="text-brand">Wikidata ↗</a></div>
           </div>
-          <div class="flex shrink-0 flex-wrap gap-2 sm:flex-col"><button class="btn-primary !text-xs" :disabled="syncSubmitting || sync.running || profileLoading" @click="refreshProfile">{{ syncSubmitting || sync.running ? '更新中…' : `从 ${profileSource === 'avbase' ? 'Avbase' : 'JavDB'} 更新` }}</button><button class="btn-ghost !text-xs" :disabled="profileLoading || isSubscriptionBusy(actorName)" @click="changeSubscription(actorName, !actor.subscribed)">{{ actor.subscribed ? '取消演员追更' : '订阅演员新作' }}</button></div>
+          <div class="flex w-full flex-wrap gap-2 sm:w-auto sm:flex-col"><button class="btn-primary !text-xs" :disabled="syncSubmitting || sync.running || profileLoading" @click="refreshProfile">{{ syncSubmitting || sync.running ? '更新中…' : `从 ${profileSource === 'avbase' ? 'Avbase' : 'JavDB'} 更新` }}</button><button class="btn-ghost !text-xs" :disabled="profileLoading || isSubscriptionBusy(actorName)" @click="changeSubscription(actorName, !actor.subscribed)">{{ actor.subscribed ? '取消演员追更' : '订阅演员新作' }}</button></div>
         </div>
         <div class="flex flex-wrap items-center gap-3 text-xs"><label>作品来源 <select v-model="profileSource" class="input w-32" :disabled="sync.running || syncSubmitting"><option value="javdb">JavDB</option><option value="avbase">Avbase</option></select></label><label v-if="profileSource === 'avbase'" class="flex items-center gap-1"><input v-model="singleWorks" type="checkbox" :disabled="sync.running || syncSubmitting" />仅单人作品</label></div>
         <p class="text-xs text-gray-500">单次最多同步 3 页。下方目录和统计只覆盖本地已保存、已同步的作品，未表示该演员的完整片单。</p>

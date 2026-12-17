@@ -21,7 +21,7 @@ _LOCK = threading.RLock()
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix='actor-profile')
 _CAPACITY = threading.BoundedSemaphore(4)
 _JOBS = {}
-_FIELDS = ('photo', 'birthday', 'height', 'measurements', 'description', 'source_url')
+_FIELDS = ('photo', 'birthday', 'height', 'measurements', 'description', 'source_url', 'wikidata_url')
 
 
 def _name(value):
@@ -125,7 +125,7 @@ def profile(name, *, page=1, size=24, filter='all'):
                 'total': total, 'page': page, 'size': size, 'sync': sync}
 
 
-def directory(*, keyword='', page=1, size=15, subscribed=True):
+def directory(*, keyword='', page=1, size=15, subscribed=True, missing_photo=False):
     page, size = max(1, page), max(1, min(100, size))
     with session_scope() as session:
         rows = [row for row in session.scalars(select(Actor)) if valid_name(row.name)]
@@ -153,6 +153,8 @@ def directory(*, keyword='', page=1, size=15, subscribed=True):
         def search_values(item):
             return [''.join(_key(value).split()) for value in [item['name'], item['display_name'], *item['aliases']]]
         found = [item for item in items.values() if not needle or any(needle in value for value in search_values(item))]
+        if missing_photo:
+            found = [item for item in found if not item.get('photo')]
         found.sort(key=lambda item: (bool(needle) and needle not in search_values(item), not item.get('subscribed'), _key(item['display_name'])))
         return {'items': found[(page - 1) * size:page * size], 'total': len(found), 'page': page, 'size': size}
 
@@ -215,13 +217,13 @@ def _import(name, payload, *, fill_only=False):
             data['aliases'] = list(dict.fromkeys([*data.get('aliases', []), *aliases]))
         if payload.get('name'):
             data['native_name'] = payload['name']
+        actor = session.get(Actor, name)
         for field in _FIELDS:
-            if field == 'photo' and data.get('photo_locked'):
+            if field == 'photo' and (data.get('photo_locked') or (fill_only and actor and actor.photo)):
                 continue
             if payload.get(field) and not (fill_only and data.get(field)):
                 data[field] = payload[field]
         cached.data, cached.updated_at, cached.error = data, datetime.now(), ''
-        actor = session.get(Actor, name)
         if actor is None:
             actor = Actor(name=name, subscribed=False)
             session.add(actor)

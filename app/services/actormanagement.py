@@ -37,19 +37,24 @@ def digest(value):
 def candidates(name):
     from app.modules import ladysite
     name = checked(name)
-    sites = [s for s in ladysite._enabled_sites() if s in ladysite.ACTOR_SITES]
+    from app.services import actorproviders
+    sites = actorproviders.enabled(actorproviders.PHOTOS)
+    sites.extend(s for s in ladysite._enabled_sites() if s in ladysite.ACTOR_SITES)
     budget = FetchBudget(time.perf_counter() + 18)
 
     def fetch(site):
         with budget.activate():
+            if site in actorproviders.PHOTOS:
+                return actorproviders.lookup(site, name).get('photo')
             return ladysite._fetch_actor_identity(site, name).get('photo')
 
     pool = ThreadPoolExecutor(max_workers=4)
     result = {}
     try:
         jobs = {pool.submit(fetch, site): site for site in sites}
-        for task in wait(jobs, timeout=18).done:
-            if not task.exception():
+        done, _ = wait(jobs, timeout=18)
+        for task in jobs:
+            if task in done and not task.exception():
                 url = task.result()
                 if url and url.startswith(('https://', 'http://')):
                     result.setdefault(url, []).append(jobs[task])

@@ -127,6 +127,11 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .sidebar-link:hover { background: #e8efe9; color: #183423; }
 .sidebar-link.is-active { background: #1976530d; border-color: #19765325; color: #197653; }
 .sidebar-link.is-active::before { content: ''; position: absolute; left: -13px; top: 11px; bottom: 11px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+@media (max-height: 790px) {
+  .sidebar-navigation { padding-block: 6px; }
+  .nav-group + .nav-group { margin-top: 12px; }
+  .nav-group-label { margin-bottom: 5px; }
+}
 .sidebar-footer { padding: 16px; border-top: 1px solid var(--line); padding-bottom: max(16px, env(safe-area-inset-bottom)); }
 .sidebar-account { display: flex; align-items: center; gap: 10px; color: #61766a; border-radius: 8px; padding: 4px; }
 .sidebar-account:hover { color: var(--accent); }

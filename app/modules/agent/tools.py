@@ -149,6 +149,11 @@ def tool_list_actors(args: dict) -> dict:
     limit = min(int(args.get("limit") or 20), ROW_LIMIT)
     keyword = (args.get("keyword") or "").strip()
 
+    if args.get("missing_photo") is True:
+        from app.services.actorprofile import directory
+        result = directory(keyword=keyword, subscribed=False, missing_photo=True, size=limit)
+        return {"total": result["total"], "items": [{"name": row["name"]} for row in result["items"]]}
+
     with session_scope() as session:
         # 只算真订阅：actor 表同时存着爬虫库导入的资料缓存，
         # 不筛的话回答「你订阅了多少演员」会多报上千条
@@ -432,11 +437,12 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "list_actors",
-            "description": "查询已订阅的演员列表。",
+            "description": "默认查询已订阅演员。missing_photo=true 改为查询演员目录中缺头像的演员。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "keyword": {"type": "string", "description": "演员名关键词"},
+                    "missing_photo": {"type": "boolean", "description": "在全部演员中筛选缺头像项"},
                     "limit": {"type": "integer"},
                 },
             },

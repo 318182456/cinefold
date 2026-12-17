@@ -86,6 +86,15 @@ def _is_allowed(url: str, extra: str = "") -> bool:
     if not hostname:
         return False
 
+    # 仅放行头像目录，不能把整个 GitHub 文件域当作图片代理。
+    if hostname in ("raw.githubusercontent.com", "data.graphis.ne.jp"):
+        parsed = urlparse(url)
+        prefix = ("/gfriends/gfriends/master/Content/" if hostname == "raw.githubusercontent.com"
+                  else "/free/model/")
+        if (parsed.scheme == "https" and parsed.netloc == hostname and parsed.path.startswith(prefix)
+                and ".." not in parsed.path and "%2e" not in parsed.path.lower()
+                and parsed.path.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))):
+            return True
     allowed = list(ALLOWED_HOSTS)
     allowed += [h.strip().lower() for h in extra.split(",") if h.strip()]
     return any(

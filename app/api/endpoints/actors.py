@@ -84,6 +84,7 @@ def list_actors(
     page: int = 1,
     size: int = 15,
     subscribed: bool = True,
+    missing_photo: bool = False,
     current_user: str = Depends(get_current_user),
 ):
     """演员列表。
@@ -92,7 +93,7 @@ def list_actors(
     列出来会让人以为自己订了上千个演员；subscribed=false 可查全表。
     """
     from app.services.actorprofile import directory
-    return ResponseEntity.ok(directory(keyword=keyword, page=page, size=size, subscribed=subscribed))
+    return ResponseEntity.ok(directory(keyword=keyword, page=page, size=size, subscribed=subscribed, missing_photo=missing_photo))
 
 
 @router.post("/actors/sub")

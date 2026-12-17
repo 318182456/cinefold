@@ -162,12 +162,21 @@ onBeforeUnmount(() => { request++ })
 </script>
 
 <template>
-  <section class="min-w-0 space-y-3 rounded-lg border border-gray-800 p-3 text-sm">
-    <div class="flex flex-wrap items-center gap-2">
+  <section aria-label="播放文件编辑" class="min-w-0 space-y-3 text-sm">
+    <div class="grid grid-cols-2 gap-2 sm:flex sm:items-center">
       <button v-for="[key,label] in [['subtitle','字幕管理'], ['poster','编辑海报']]" :key="key"
-        class="btn-ghost" :class="{ 'bg-brand/10 text-brand': mode === key }" :aria-expanded="mode === key"
-        :disabled="!!busy" @click="open(mode === key ? '' : key)">{{ label }}</button>
-      <button v-if="mode" class="btn-ghost ml-auto" :disabled="!!busy" @click="open(mode)">重新读取</button>
+        type="button" class="btn min-h-10 border border-brand/30 px-2 sm:px-4"
+        :class="mode === key ? 'btn-primary' : 'bg-brand/10 text-brand hover:bg-brand/20'"
+        :aria-expanded="mode === key" :disabled="!!busy" @click="open(mode === key ? '' : key)">
+        <svg class="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <path v-if="key === 'subtitle'" d="M7 12h3m4 0h3M7 16h10" />
+          <g v-else><circle cx="9" cy="9" r="1.5" /><path d="m4 18 5-5 3 3 4-5 5 5" /></g>
+        </svg>
+        {{ label }}
+      </button>
+      <button v-if="mode" type="button" class="btn-ghost col-span-2 justify-self-end sm:ml-auto" :disabled="!!busy" @click="open(mode)">重新读取</button>
     </div>
     <template v-if="mode">
       <select v-if="detail.links.length > 1" v-model="path" aria-label="播放位置" class="input w-full" :disabled="!!busy">

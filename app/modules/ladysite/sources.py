@@ -116,6 +116,15 @@ SOURCES: tuple[dict, ...] = (
      "parser": "xchina", "bypass_first": False, "interval": 2.0,
      "code_rule": "skip:date"},
 
+    # 演员专用源不参与影片检索，头像顺序独立于影片优先级。
+    {"key": "gfriends", "name": "Gfriends", "kind": "actor",
+     "host": "https://raw.githubusercontent.com/gfriends/gfriends/master",
+     "parser": "", "interval": 1.0, "bypass_first": False},
+    {"key": "graphis", "name": "Graphis", "kind": "actor", "host": "https://graphis.ne.jp",
+     "parser": "", "interval": 2.0, "bypass_first": False},
+    {"key": "wikidata", "name": "Wikidata", "kind": "actor", "host": "https://www.wikidata.org",
+     "parser": "", "interval": 1.0, "bypass_first": False},
+
     # Resource crawlers share proxy/cookie/throttling configuration, not metadata lookup.
     {"key":"sehuatang", "name":"色花堂资源爬虫", "host":"https://sehuatang.org", "kind":"resource",
      "enabled":False, "parser":"", "interval":2.0, "bypass_first":False},
@@ -174,6 +183,9 @@ VERIFY_MARKS: tuple[str, ...] = ("age_check", "age-check", "driver-verify")
 # javbus 首页固定跳 /doc/driver-verify（过盾也一样），而详情页可直接抓，
 # 所以拿一个真实番号页当探针。
 CHECK_PATH: dict[str, str] = {
+    "gfriends": "/Filetree.json",
+    "graphis": "/monthly/index.php?MC=3&P=2&RM=1",
+    "wikidata": "/w/api.php?action=wbgetentities&ids=Q5&props=labels&languages=zh&format=json",
     "javbus": "/SSIS-001",
     "xunlei": "/oracle/subtitle?gcid=&cid=&name=SSNI-497",
 }
@@ -191,8 +203,9 @@ DEFAULT_ORDER: tuple[str, ...] = (
 
 
 def _default_priority(key: str) -> int:
+    order = ("gfriends", "graphis", "wikidata") if SOURCE_MAP.get(key, {}).get("kind") == "actor" else DEFAULT_ORDER
     try:
-        return DEFAULT_ORDER.index(key)
+        return order.index(key)
     except ValueError:
         return len(DEFAULT_ORDER)
 
@@ -477,6 +490,9 @@ def _check_direct(url: str, timeout: float, key: str = "") -> tuple[str, str]:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7",
     }
+    if key == 'wikidata':
+        from app.modules.ladysite.wikidata import USER_AGENT
+        headers['User-Agent'] = USER_AGENT
     try:
         with proxy_lease(settings.proxy or None, getattr(client_obj, 'proxy', None), key, url) as proxy, httpx.Client(
             timeout=timeout,
