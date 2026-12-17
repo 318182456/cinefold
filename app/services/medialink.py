@@ -26,6 +26,7 @@ from app.services.storageidentity import filesystem_id
 import os
 import re
 import stat
+from time import sleep
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1342,6 +1343,10 @@ class _BlockedDeleteCallback(_IgnoredDeleteCallback):
     """已匹配到登记影片，但无法核验磁盘状态。"""
 
 
+class _PlaybackPresent(_IgnoredDeleteCallback):
+    """已登记的播放路径仍存在，可能早于磁盘删除收到事件。"""
+
+
 def refresh_storage_identities() -> dict:
     """Revalidate existing hard-link pairs, never infer identity from a missing link."""
     root = Path(get_settings().medialink_library_path or '').absolute()
@@ -1489,7 +1494,7 @@ def _require_missing_callback_link(link_path, links):
     except OSError as exc:
         raise _BlockedDeleteCallback('无法读取播放文件状态，保留源文件') from exc
     else:
-        raise _IgnoredDeleteCallback('播放文件仍存在，可能是媒体库条目重建')
+        raise _PlaybackPresent('播放文件仍存在，可能是媒体库条目重建')
 
 
 _EMBY_CD_PART = re.compile(r'(.+)-CD([1-9][0-9]*)', re.IGNORECASE)
@@ -1551,23 +1556,72 @@ def _plan_emby_stack_torrents(
     return delete, keep, selected
 
 
+# 由 _SCRAPE_LOCK 保护。复核期间只阻止同一源文件被重新建链。
+_CHECKING_DELETES: set[str] = set()
+_DELETE_RECHECK_DELAYS = (0.25, 0.75, 2.0)
+
+
+def checking_emby_delete(source: Path) -> bool:
+    return str(source) in _CHECKING_DELETES
+
+
+def _same_registration(row: MediaLink, previous: MediaLink) -> bool:
+    return all(getattr(row, key) == getattr(previous, key) for key in (
+        'link_path', 'source_path', 'code', 'inode', 'device', 'filesystem_id', 'size', 'create_time',
+    ))
+
+
 def handle_emby_deleted(link_path: str, dry_run: bool = False) -> dict:
     """处理已确认消失的播放文件以及经过核验的同一分集组。"""
     from app.services.scrape import _SCRAPE_LOCK
     from app.services.scrapemaintenance import activity, protects_delete, MaintenanceBusy
+    waiting = None
     try:
-        # 与刮削提交串行，避免核验消失后由重刮重新生成同一路径。
-        with activity(), _SCRAPE_LOCK:
-            if protects_delete(link_path):
-                raise _IgnoredDeleteCallback('全量重建的删除保护已启用')
-            return _handle_media_deleted(link_path, dry_run=dry_run, require_missing=True).as_dict()
+        with activity():
+            for delay in (0, *_DELETE_RECHECK_DELAYS):
+                if delay:
+                    sleep(delay)
+                with _SCRAPE_LOCK:
+                    if protects_delete(link_path):
+                        raise _IgnoredDeleteCallback('全量重建的删除保护已启用')
+                    links = _lookup_links(link_path=link_path)
+                    if waiting and (len(links) != 1 or not _same_registration(links[0], waiting)):
+                        raise _IgnoredDeleteCallback('复核期间影片关联已变化')
+                    if not waiting and len(links) == 1 and links[0].source_path in _CHECKING_DELETES:
+                        raise _IgnoredDeleteCallback('同一影片正在复核删除状态')
+                    try:
+                        _require_missing_callback_link(link_path, links)
+                    except _PlaybackPresent:
+                        row = links[0]
+                        if dry_run or not get_settings().medialink_delete_enabled:
+                            raise
+                        if not waiting:
+                            if not row.inode or not row.device:
+                                raise
+                            _require_callback_storage(Path(row.link_path), row, allow_present=True)
+                            waiting = row
+                            _CHECKING_DELETES.add(row.source_path)
+                            logger.info(f'Emby 删除回调到达时播放文件仍存在，等待复核: {link_path}')
+                        continue
+                    if waiting:
+                        _require_callback_storage(Path(waiting.link_path), waiting)
+                    return _handle_media_deleted(link_path, dry_run=dry_run, callback_link=links[0],
+                                                 recheck=bool(waiting)).as_dict()
+            raise _BlockedDeleteCallback(
+                '复核后播放文件仍存在，已保留源文件和种子。如确需删除，请在「刮削 → 媒体库关联」'
+                '核对该文件并预览联动删除范围。')
     except (_IgnoredDeleteCallback, MaintenanceBusy) as exc:
         logger.warning(f'忽略 Emby 删除回调（{exc}）: {link_path}')
         return {'ignored': True, 'blocked': isinstance(exc, _BlockedDeleteCallback), 'reason': str(exc)}
+    finally:
+        if waiting:
+            with _SCRAPE_LOCK:
+                _CHECKING_DELETES.discard(waiting.source_path)
 
 
 def _handle_media_deleted(
-    link_path: str = "", code: str = "", dry_run: bool = False, *, require_missing: bool = False
+    link_path: str = "", code: str = "", dry_run: bool = False, *,
+    callback_link: MediaLink | None = None, recheck: bool = False,
 ) -> DeleteResult:
     """媒体服务器删除影片后的联动清理。
 
@@ -1576,12 +1630,10 @@ def _handle_media_deleted(
     settings = get_settings()
     result = DeleteResult(dry_run=dry_run)
 
-    links = _lookup_links(link_path=link_path, code=code)
-    anchor = None
+    anchor = callback_link
+    links = [anchor] if anchor is not None else _lookup_links(link_path=link_path, code=code)
     stack_links = {}
-    if require_missing:
-        _require_missing_callback_link(link_path, links)
-        anchor = links[0]
+    if anchor is not None:
         links = _emby_cd_stack(anchor)
         if len(links) > 1:
             stack_links = _require_emby_stack(links, anchor)
@@ -1644,11 +1696,16 @@ def _handle_media_deleted(
     if anchor is not None:
         # 下载器查询可能较慢；真正删种/删文件前再次确认没有恢复。
         _require_missing_callback_link(link_path, [anchor])
+        if recheck:
+            current = _lookup_links(link_path=link_path)
+            if len(current) != 1 or not _same_registration(current[0], anchor):
+                raise _BlockedDeleteCallback('下载器查询期间影片关联已变化，已停止清理')
+            _require_callback_storage(Path(anchor.link_path), anchor)
         if stack_links:
             stack_links = _require_emby_stack(links, anchor)
 
     from app.services.deletionhistory import record_deletion
-    with record_deletion(links, result, source='emby' if require_missing else 'cleanup',
+    with record_deletion(links, result, source='emby' if anchor is not None else 'cleanup',
                          plan={'torrents_to_delete': hashes_to_delete, 'torrents_to_keep': hashes_to_keep,
                                'source_paths': sorted(source_paths), 'link_paths': link_paths}):
         # 1) 处理种子。转种下同一文件对应多个种子，逐个按计划处理；
@@ -1699,6 +1756,14 @@ def _handle_media_deleted(
                     msg = f"{name} 删除空壳种子 {h} 异常: {exc}"
                     logger.error(msg)
                     result.errors.append(msg)
+
+        if recheck and not stack_links:
+            try:
+                _require_missing_callback_link(link_path, [anchor])
+                _require_callback_storage(Path(anchor.link_path), anchor)
+            except _IgnoredDeleteCallback as exc:
+                result.errors.append(f'处理种子后文件状态已变化，已停止清理：{exc}')
+                return result
 
         if stack_links:
             if (not set(hashes_to_delete).issubset(result.torrents_deleted)

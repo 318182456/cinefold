@@ -79,6 +79,77 @@ def test_emby_notifies_once_after_real_delete(case, emby):
     assert '已删文件 1 个，种子任务 0 个' in messages[0]
 
 
+@pytest.mark.parametrize('outcome', [
+    'deleted', 'present', 'replaced', 'restored', 'registration_changed', 'restored_after_rpc',
+])
+def test_emby_callback_before_unlink(case, emby, monkeypatch, outcome):
+    from app.services import scrape
+
+    db, source, link, _ = case
+    send, messages = emby
+    identity = source.stat()
+    with db.begin() as session:
+        row = session.get(MediaLink, str(link))
+        row.inode, row.device, row.size = identity.st_ino, identity.st_dev, identity.st_size
+    delays = []
+
+    def wait(delay):
+        delays.append(delay)
+        assert medialink.checking_emby_delete(source)
+        assert not medialink.checking_emby_delete(source.with_name('other.mp4'))
+        if len(delays) == 1:
+            assert medialink.handle_emby_deleted(str(link))['ignored']
+            return
+        if outcome == 'present':
+            return
+        link.unlink()
+        result = scrape.ScrapeResult(code='SONE-725')
+        _, committed = scrape._commit_group('SONE-725', [SimpleNamespace(path=source)],
+                                            {}, None, False, None, {}, {}, False, result)
+        assert not committed and not link.exists() and '复核删除' in result.error
+        if outcome == 'replaced':
+            source.rename(source.with_suffix('.original'))
+            source.write_bytes(b'new-video-data')
+        if outcome == 'registration_changed':
+            with db.begin() as session:
+                session.get(MediaLink, str(link)).code = 'SONE-726'
+
+    def plan(hashes, paths):
+        if outcome == 'restored':
+            os.link(source, link)
+        return list(hashes), [], {}
+
+    monkeypatch.setattr(medialink, 'sleep', wait)
+    monkeypatch.setattr(medialink, '_plan_torrent_deletion', plan)
+    if outcome == 'restored_after_rpc':
+        from app.modules import downloadclient
+
+        def remove(hashes, delete_files):
+            assert not delete_files
+            os.link(source, link)
+            return hashes
+
+        monkeypatch.setattr(downloadclient, 'list_configured_clients', lambda: ['transmission'])
+        monkeypatch.setattr(downloadclient, 'get_download_client',
+                            lambda name: SimpleNamespace(delete_torrent=remove))
+    result = send(link)['data']
+    assert not medialink.checking_emby_delete(source)
+    if outcome == 'deleted':
+        assert len(delays) == 2 and not source.exists()
+        assert not result['errors'] and records(db)[0].status == 'completed'
+        assert len(messages) == 1 and '联动删除完成' in messages[0]
+    elif outcome == 'restored_after_rpc':
+        assert source.exists() and link.exists()
+        assert result['errors'] and records(db)[0].status == 'partial'
+    else:
+        assert result['ignored'] and source.exists() and not records(db)
+        if outcome == 'present':
+            assert len(delays) == 3 and link.exists()
+            assert len(messages) == 1 and '媒体库关联' in messages[0]
+        if outcome == 'restored':
+            assert link.exists() and len(delays) == 2
+
+
 def test_emby_notifies_when_storage_check_blocks_delete(case, emby):
     db, source, link, _ = case
     send, messages = emby

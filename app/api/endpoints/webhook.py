@@ -186,7 +186,7 @@ async def scrape_webhook(request: Request):
 async def emby_webhook(request: Request, background_tasks: BackgroundTasks):
     """Emby / Jellyfin 删除影片回调，联动删除种子与文件。
 
-    仅接受完整的已登记影片路径；文件仍存在、目录事件和无法确认的路径均忽略。
+    仅接受完整的已登记影片路径，短时复核后仍存在的文件会保留并通知。
     传 dry_run=1 可只查看已确认消失的影片会清理什么，不实际删除。
     """
     if not _check_token(request):

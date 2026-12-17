@@ -241,6 +241,10 @@ class TransmissionClient:
         self, hashes: Sequence[str] | None = None, all_categories: bool = False
     ) -> list[dict]:
         # all_categories 收下但不用：Transmission 不按分类过滤，本来就是全量
+        # 下载历史可能混有迅雷任务 ID 或其他客户端的非 SHA-1 标识。
+        ids = [value for value in hashes if re.fullmatch(r"[0-9a-fA-F]{40}", value)] if hashes else None
+        if hashes and not ids:
+            return []
 
         if not self._ensure_client():
             return []
@@ -249,14 +253,14 @@ class TransmissionClient:
             # 只取用得上的字段。默认会把每个种子的 files 数组也拉回来，
             # 种子上千时 RPC 要跑一百多秒，指定字段后是秒级
             torrents = self.client.get_torrents(
-                ids=list(hashes) if hashes else None,
+                ids=ids,
                 arguments=[
                     "hashString", "name", "percentDone", "status", "downloadDir",
                 ],
             )
             return [
                 {
-                    "hash": t.hashString,
+                    "hash": t.hash_string,
                     "name": t.name,
                     "progress": round((t.percent_done or 0), 4),
                     "state": str(t.status),

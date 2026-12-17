@@ -152,6 +152,7 @@ class TestSyncWiring:
         monkeypatch.setattr(
             services.downloadclient, "get_download_client", lambda name="": _Client(),
         )
+        monkeypatch.setattr(services.downloadclient, "list_configured_clients", lambda: ["qbittorrent"])
         monkeypatch.setattr(services, "send_downloaded_message", lambda c: None)
         monkeypatch.setattr(services, "_transfer_just_completed", lambda cl, hs: None)
 

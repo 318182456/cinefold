@@ -735,6 +735,10 @@ def scrape_group(
 def _commit_group(code, playable, meta, settings, overwrite, target_dir,
                   existing_targets, image_set, stills_missing, result):
     """重新核对重复项后提交文件，避免并发抓取期间的库内变化。"""
+    from app.services.medialink import checking_emby_delete
+    if any(checking_emby_delete(item.path) for item in playable):
+        result.error = 'Emby 正在复核删除状态，暂缓建立播放链接'
+        return result, False
     from app.services.mediaduplicate import check_existing
     existing_targets, duplicates = check_existing(code, playable, existing_targets)
     if duplicates:

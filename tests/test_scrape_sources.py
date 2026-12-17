@@ -140,6 +140,69 @@ def test_manual_queue_rejects_unknown_invalid_outside_empty_and_downloading(env,
     assert sources.list_videos(keyword='SONE-725')['items'][0]['status'] == 'downloading'
 
 
+def test_secondary_transmission_completion_unlocks_manual_scrape(env, monkeypatch):
+    from transmission_rpc import Torrent
+    from app import services
+    from app.database.models import History
+    from app.modules.downloadclient.transmission import TransmissionClient
+
+    root, _, db, _, _ = env
+    complete = video(root)
+    unfinished = video(root, 'SONE-726.mp4')
+    complete_hash, unfinished_hash = 'a' * 40, 'b' * 40
+    with db() as session:
+        for code, torrent_hash in (
+            ('SONE-725', complete_hash.upper()),
+            ('SONE-726', unfinished_hash),
+            ('SONE-727', 'thunder-id'),
+        ):
+            session.add(Code(code=code, status=CodeStatus.DOWNLOADING))
+            session.add(History(hash=torrent_hash, code=code))
+        session.commit()
+
+    class QB:
+        def monitor_torrent(self, hashes):
+            return []
+
+    class TransmissionRPC:
+        def get_torrents(self, *, ids, arguments):
+            assert set(ids) <= {complete_hash, unfinished_hash}
+            return [
+                Torrent(fields={'id': index, 'hashString': torrent_hash, 'name': path.name,
+                                'downloadDir': str(root), 'percentDone': progress, 'status': status})
+                for index, (torrent_hash, path, progress, status) in enumerate((
+                    (complete_hash, complete, 1.0, 6),
+                    (unfinished_hash, unfinished, 0.8, 4),
+                ), start=1) if torrent_hash in ids
+            ]
+
+    tr = TransmissionClient()
+    monkeypatch.setattr(tr, 'client', TransmissionRPC())
+    monkeypatch.setattr(tr, '_ensure_client', lambda: True)
+    clients = {'qbittorrent': QB(), 'transmission': tr}
+    monkeypatch.setattr(services.downloadclient, 'list_configured_clients', lambda: list(clients))
+    monkeypatch.setattr(services.downloadclient, 'get_download_client', clients.__getitem__)
+    notices, scrape_batches = [], []
+    monkeypatch.setattr(services, 'send_downloaded_message', notices.append)
+    monkeypatch.setattr(services, '_scrape_just_completed',
+                        lambda client, hashes: scrape_batches.append((client, hashes)))
+
+    scrapeinventory.refresh_now()
+    assert sources.list_videos(status='downloading')['total'] == 2
+    assert services.sync_download_status() == 1
+    assert services.sync_download_status() == 0
+    assert notices == ['SONE-725']
+    assert scrape_batches == [(tr, [complete_hash])]
+    with db() as session:
+        assert session.get(History, complete_hash.upper()).save_path == str(root)
+        assert session.get(Code, 'SONE-725').status == CodeStatus.DOWNLOADED
+        assert session.get(Code, 'SONE-726').status == CodeStatus.DOWNLOADING
+    assert sources.list_videos(status='downloading')['items'][0]['path'] == str(unfinished)
+    with pytest.raises(ValueError, match='下载中'):
+        sources.start([{'path': str(unfinished)}])
+    assert sources.start([{'path': str(complete)}], force=True)['running']
+
+
 def test_queue_rejects_symlink_escape(env, tmp_path):
     root, _, _, _, _ = env
     outside = video(tmp_path)

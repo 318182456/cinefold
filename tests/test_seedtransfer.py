@@ -640,6 +640,7 @@ class TestTransferOnComplete:
             services.downloadclient, "get_download_client",
             lambda name="": client,
         )
+        monkeypatch.setattr(services.downloadclient, "list_configured_clients", lambda: ["qbittorrent"])
         monkeypatch.setattr(services, "send_downloaded_message", lambda c: None)
 
         handed = []

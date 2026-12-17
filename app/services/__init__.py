@@ -9,7 +9,7 @@ import threading
 from datetime import datetime, timedelta
 
 from loguru import logger
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 
 from app.core.config import get_settings
 from app.database.models import Actor, Code, CodeStatus, History, RuleExclusion
@@ -889,13 +889,9 @@ def cancel_actor(name: str) -> bool:
 # 下载状态同步
 # ======================================================================
 def sync_download_status() -> int:
-    """查询下载器，把已完成的任务更新为下载完成并通知。
-
-    刚下完的任务顺手转移做种（若已开启），不必等下一轮定时扫描 —— 这里
-    已经知道是哪几个刚完成，比全量拉一次 qb 列表省事得多。
-    """
-    client = downloadclient.get_download_client()
-    if client is None:
+    """按下载历史在各下载器中核对完成状态，再交给实际完成任务的客户端处理。"""
+    names = downloadclient.list_configured_clients()
+    if not names:
         return 0
 
     with session_scope() as session:
@@ -908,29 +904,42 @@ def sync_download_status() -> int:
     if not pairs:
         return 0
 
-    hash_to_code = dict(pairs)
-    states = client.monitor_torrent(list(hash_to_code.keys()))
-
+    pending = {torrent_hash.lower(): (torrent_hash, code) for torrent_hash, code in pairs}
     completed = 0
-    just_done: list[str] = []
-    for state in states:
-        if not state.get("completed"):
+    for name in names:
+        if not pending:
+            break
+        client = downloadclient.get_download_client(name)
+        if client is None:
             continue
-        torrent_hash = state.get("hash", "")
-        code = hash_to_code.get(torrent_hash)
-        if not code:
-            continue
-        _update_code_status(code, CodeStatus.DOWNLOADED)
-        _update_save_path(torrent_hash, state.get("save_path", ""))
-        send_downloaded_message(code)
-        just_done.append(torrent_hash)
-        completed += 1
+        just_done = []
+        for state in client.monitor_torrent(list(pending)):
+            observed_hash = state.get("hash") or ""
+            if not state.get("completed") or observed_hash.lower() not in pending:
+                continue
+            torrent_hash, code = pending.pop(observed_hash.lower())
+            with session_scope() as session:
+                history = session.get(History, torrent_hash)
+                if history is None or history.code != code:
+                    continue
+                changed = session.execute(update(Code)
+                    .where(Code.code == code, Code.status == CodeStatus.DOWNLOADING)
+                    .values(status=CodeStatus.DOWNLOADED, update_time=datetime.now()))
+                if not changed.rowcount:
+                    continue
+                if state.get("save_path"):
+                    history.save_path = state["save_path"]
+            send_downloaded_message(code)
+            just_done.append(observed_hash)
+
+        if just_done:
+            completed += len(just_done)
+            _limit_bt_upload(client, just_done)
+            _transfer_just_completed(client, just_done)
+            _scrape_just_completed(client, just_done)
 
     if completed:
         logger.info(f"{completed} 个任务下载完成")
-        _limit_bt_upload(client, just_done)
-        _transfer_just_completed(client, just_done)
-        _scrape_just_completed(client, just_done)
     return completed
 
 
@@ -1008,11 +1017,11 @@ def _limit_bt_upload(client, hashes: list[str]) -> None:
         return
 
     with session_scope() as session:
-        bt_hashes = list(session.scalars(
-            select(History.hash).where(
-                History.hash.in_(hashes), History.site == BT_SITE_NAME
-            )
-        ).all())
+        bt_hash_keys = set(session.scalars(select(func.lower(History.hash)).where(
+            func.lower(History.hash).in_([value.lower() for value in hashes]),
+            History.site == BT_SITE_NAME,
+        )))
+    bt_hashes = [value for value in hashes if value.lower() in bt_hash_keys]
 
     if not bt_hashes:
         return
@@ -1028,8 +1037,7 @@ def _limit_bt_upload(client, hashes: list[str]) -> None:
 def _transfer_just_completed(client, hashes: list[str]) -> None:
     """把刚下完的任务转移到 tr 做种。未开启或条件不满足时静默跳过。
 
-    只在默认下载器是 qb 时做 —— 这批 hash 来自默认下载器，默认是 tr 时
-    它们本就在 tr 里，拿去 transfer_hashes 只会得到一串「qb 中找不到」。
+    只处理在 qBittorrent 上完成的任务。
 
     转移失败不影响下载完成本身，异常一律吞掉：这是搭在同步流程上的顺带
     动作，不能让它把状态更新和通知带崩。漏掉的下一轮定时扫描会补上。
@@ -1043,7 +1051,7 @@ def _transfer_just_completed(client, hashes: list[str]) -> None:
 
     from app.modules.downloadclient.qbittorrent import QBitTorrentClient
     if not isinstance(client, QBitTorrentClient):
-        logger.debug("[转移做种] 默认下载器不是 qBittorrent，跳过即时转移")
+        logger.debug("[转移做种] 任务不在 qBittorrent，跳过即时转移")
         return
 
     try:
@@ -1069,15 +1077,6 @@ def _transfer_just_completed(client, hashes: list[str]) -> None:
             logger.info(f"[转移做种] 下载完成后即时转移 {result.count} 个")
     except Exception as exc:
         logger.warning(f"[转移做种] 下载完成后即时转移失败: {exc}")
-
-
-def _update_save_path(torrent_hash: str, save_path: str) -> None:
-    if not save_path:
-        return
-    with session_scope() as session:
-        row = session.get(History, torrent_hash)
-        if row is not None:
-            row.save_path = save_path
 
 
 # ======================================================================
