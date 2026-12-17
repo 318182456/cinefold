@@ -17,7 +17,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, Integer, String, Text,
+    BigInteger, Boolean, DateTime, Integer, JSON, String, Text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -80,3 +80,16 @@ class MediaLink(DBBase):
     )
 
     create_time: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class MediaTrash(DBBase):
+    """回收文件操作日志。清空后只留源身份，阻止监控把同一文件再送回库中。"""
+    __tablename__ = "media_trash"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    source_key: Mapped[str] = mapped_column(String(64), index=True)
+    source_stamp: Mapped[list] = mapped_column(JSON)
+    link_key: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    manifest: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

@@ -417,3 +417,37 @@ def test_titled_numeric_parts_group_in_numeric_order():
 ])
 def test_vendor_product_names_and_genuine_numeric_labels(name, expected):
     assert mediafile.parse(name).code == expected
+
+
+@pytest.mark.parametrize('filename,code,part,kind', [
+    ('130809_689_01.mp4', '130809_689', 1, 'uncensored'),
+    ('130809_689_02_fhd.mp4', '130809_689', 2, 'uncensored'),
+    ('130809_689-C-02.mp4', '130809_689-C', 2, 'uncensored'),
+    ('4017-123.mp4', 'HEYDOUGA-4017-123', 0, 'uncensored'),
+    ('4030-ppv1234.mp4', 'HEYDOUGA-4030-1234', 0, 'uncensored'),
+    ('fc1234567-C.mp4', 'FC2-PPV-1234567-C', 0, 'fc2'),
+    ('fc2123456.mp4', 'FC2-PPV-123456', 0, 'fc2'),
+    ('259LUXU-1234-01.mp4', '259LUXU-1234', 1, 'amateur'),
+])
+def test_short_codes_and_padded_parts(filename, code, part, kind):
+    from app.modules.scrape.preferences import category
+    info = mediafile.parse(filename)
+    assert (info.code, info.part, category(info.code)) == (code, part, kind)
+
+
+@pytest.mark.parametrize('name', ['UNCENSORED_LEAKED/box/ABP-123', 'ABP-123 Uncensored Leaked', 'ABP-123_UNCENSORED_LEAKED'])
+def test_combined_leaked_marker(name):
+    from app.modules.scrape.watermark import labels
+    info = mediafile.parse(name + '.mp4')
+    assert info.code == 'ABP-123'
+    assert info.uncensored and info.leaked and labels(info) == ['leak']
+
+
+def test_ltx_keeps_subtitle_and_overrides_crack_and_leak():
+    from app.modules.scrape import merge, watermark
+    info = mediafile.parse('UNCENSORED_LEAKED/ABP-123-LTX-UC-CD2-4K.mp4')
+    assert info.ltx and info.uncensored and not info.leaked
+    assert info.stem_for_output == 'ABP-123-LTX-C-CD2'
+    assert merge.base_code(info.code) == 'ABP-123'
+    assert watermark.labels(info) == ['sub', 'ltx', '4K']
+    assert watermark.validate({'types': 'ltx', 'position_ltx': 'top_left'}) == ''

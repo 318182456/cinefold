@@ -12,13 +12,14 @@ from app.modules.scrape.preferences import category, sites
 
 DEFAULTS = {
     "enabled": False, "targets": "poster,thumb",
-    "types": "sub,crack,leak,uncensored,censored,resolution",
+    "types": "sub,ltx,crack,leak,uncensored,censored,resolution",
     "layout": "stack", "corner": "top_left", "scale": 0.07,
     "offset_x": 0.015, "offset_y": 0.015, "gap": 0.01,
-    **{f"position_{key}": "auto" for key in ("sub", "crack", "leak", "uncensored", "censored", "resolution")},
+    **{f"position_{key}": "auto" for key in ("sub", "ltx", "crack", "leak", "uncensored", "censored", "resolution")},
 }
 CORNERS = ("top_left", "top_right", "bottom_right", "bottom_left")
 BADGES = {
+    "ltx": ("LTX", "LTX", "#098c91"),
     "sub": ("字幕", "SUB", "#27ad58"), "crack": ("破解", "CRACK", "#df2828"),
     "leak": ("流出", "LEAK", "#dd6b20"), "uncensored": ("无码", "UNC", "#6554c0"),
     "censored": ("有码", "CENS", "#237bc0"), "4K": ("4K", "4K", "#caa400"), "8K": ("8K", "8K", "#caa400"),
@@ -35,7 +36,7 @@ def validate(raw) -> str:
     opts = options(raw)
     if not isinstance(opts["enabled"], bool):
         return "水印启用状态须为布尔值"
-    if set(sites(opts["targets"])) - {"poster", "thumb", "fanart"} or set(sites(opts["types"])) - {"sub", "crack", "leak", "uncensored", "censored", "resolution"}:
+    if set(sites(opts["targets"])) - {"poster", "thumb", "fanart"} or set(sites(opts["types"])) - {"sub", "ltx", "crack", "leak", "uncensored", "censored", "resolution"}:
         return "水印图片或标记类型无效"
     if opts["corner"] not in CORNERS or opts["layout"] not in ("stack", "clockwise", "counterclockwise"):
         return "水印布局或起始位置无效"
@@ -55,13 +56,14 @@ def validate(raw) -> str:
 def labels(info) -> list[str]:
     text = str(info.path).lower()
     result = ["sub"] if info.subbed else []
-    # 类型逐级覆盖：破解 > 流出 > 原生无码 > 有码。
-    leak = bool(re.search(r"流出|(?<![a-z])leak(?:ed)?(?![a-z])", text))
-    crack = bool(re.search(r"破解|(?<![a-z])crack(?:ed)?(?![a-z])", text))
-    if crack or info.uncensored and not leak and category(info.code) not in ("uncensored", "fc2"):
-        result.append("crack")
-    elif leak:
+    if info.ltx:
+        result.append("ltx")
+    elif info.leaked:
         result.append("leak")
+    elif re.search(r"破解|(?<![a-z])crack(?:ed)?(?![a-z])", text) or (
+        info.uncensored and category(info.code) not in ("uncensored", "fc2")
+    ):
+        result.append("crack")
     elif category(info.code) in ("uncensored", "fc2"):
         result.append("uncensored")
     elif category(info.code) in ("censored", "amateur"):

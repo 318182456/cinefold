@@ -75,11 +75,12 @@ def profile(name, *, page=1, size=24, filter='all'):
         data = copy.deepcopy(cached.data or {}) if cached else {}
         data.update(name=actor.name if actor else cached.name if cached else name,
                     aliases=list(dict.fromkeys([*(data.get('aliases') or []), *(names(actor.name_2) if actor else [])])),
-                    photo=(data.get('photo') if data.get('source_url') else '') or (actor.photo if actor else '') or data.get('photo') or '',
+                    photo=(data.get('photo') if data.get('photo_locked') or data.get('source_url') else '') or (actor.photo if actor else '') or data.get('photo') or '',
                     subscribed=bool(actor and actor.subscribed),
                     updated_at=cached.updated_at.isoformat() if cached and cached.updated_at else None)
         for field in _FIELDS:
             data.setdefault(field, '')
+        data['editable_aliases'] = [v for v in data['aliases'] if v != data['name']]
         data.update(presentation(data['name'], data['aliases'], data.get('native_name', '')))
         grouped = {}
         for row in session.scalars(select(Code)):
@@ -132,7 +133,7 @@ def directory(*, keyword='', page=1, size=15, subscribed=True):
         items = {_key(row.name): row.to_dict() for row in rows if not subscribed or row.subscribed}
         for key, item in items.items():
             data = (profiles[key].data or {}) if key in profiles else {}
-            item['photo'] = (data.get('photo') if data.get('source_url') else '') or item.get('photo') or data.get('photo') or ''
+            item['photo'] = (data.get('photo') if data.get('photo_locked') or data.get('source_url') else '') or item.get('photo') or data.get('photo') or ''
             item['source'] = 'profile' if data.get('source_url') else 'actor'
             item.update(presentation(item['name'], [*names(item.get('name_2')), *names(data.get('aliases'))], data.get('native_name', '')))
         if not subscribed:
@@ -199,27 +200,32 @@ def _fetch(name, page, actor_url):
     return fetch_profile(name, page=page, actor_url=actor_url)
 
 
-def _import(name, payload):
+def _import(name, payload, *, fill_only=False):
     aliases = list(dict.fromkeys([*payload.get('aliases', []), *([payload['name']] if payload.get('name') and payload['name'] != name else [])]))
     imported = 0
-    with session_scope() as session:
+    with _LOCK, session_scope() as session:
         cached = session.get(ActorProfile, name)
         if cached is None:
             cached = ActorProfile(name=name, data={})
             session.add(cached)
         data = dict(cached.data or {})
-        data['aliases'] = list(dict.fromkeys([*data.get('aliases', []), *aliases]))
+        if data.get('aliases_locked'):
+            aliases = []
+        else:
+            data['aliases'] = list(dict.fromkeys([*data.get('aliases', []), *aliases]))
         if payload.get('name'):
             data['native_name'] = payload['name']
         for field in _FIELDS:
-            if payload.get(field):
+            if field == 'photo' and data.get('photo_locked'):
+                continue
+            if payload.get(field) and not (fill_only and data.get(field)):
                 data[field] = payload[field]
         cached.data, cached.updated_at, cached.error = data, datetime.now(), ''
         actor = session.get(Actor, name)
         if actor is None:
             actor = Actor(name=name, subscribed=False)
             session.add(actor)
-        if not actor.photo and data.get('photo'):
+        if data.get('photo') and (not actor.photo or actor.photo.startswith('/pics/actors/') and not data.get('photo_locked')):
             actor.photo = data['photo']
         if not actor.name_2 and aliases:
             actor.name_2 = ','.join(aliases)

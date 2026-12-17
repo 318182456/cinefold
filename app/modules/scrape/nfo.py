@@ -18,6 +18,8 @@ CD2.nfo，找不到就整个条目没元数据（MDCng issue #503 的症状之�
 from __future__ import annotations
 
 import re
+import threading
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
@@ -257,26 +259,59 @@ def render(data: NfoData) -> bytes:
     return b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + body + b"\n"
 
 
-def write(path: Path, data: NfoData, overwrite: bool = True) -> bool:
-    """把 NFO 写到指定路径。返回是否真的写了。
+_WRITE_LOCK = threading.RLock()
 
-    先写临时文件再 rename：Emby 的扫库可能正好在读这个文件，
-    直接原地写会让它读到半份 XML 并把条目标成损坏。
 
-    overwrite=False 时已存在就跳过 —— 用于「只补缺失的 NFO」这种场景，
-    用户手改过的内容不该被自动任务冲掉。
-    """
-    try:
-        if path.exists() and not overwrite:
-            logger.debug(f"[刮削] NFO 已存在且不覆盖，跳过: {path}")
-            return False
-
-        content = render(data)
+def atomic_write(path: Path, content: bytes) -> None:
+    """同目录落盘，确保写出的文件能完整解析后再公开。"""
+    with _WRITE_LOCK:
+        if path.is_symlink():
+            raise ValueError("拒绝覆盖符号链接 NFO")
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_bytes(content)
-        tmp.replace(path)
-        return True
-    except OSError as exc:
+        previous_mode = path.stat().st_mode & 0o777 if path.is_file() else None
+        tmp = path.with_name(f".{uuid.uuid4().hex}.tmp")
+        try:
+            with tmp.open("xb") as stream:
+                stream.write(content)
+            try:
+                ElementTree.parse(tmp)
+            except ElementTree.ParseError as exc:
+                raise ValueError("NFO XML 校验失败") from exc
+            if previous_mode is not None:
+                tmp.chmod(previous_mode)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _guard_overwrite(path: Path, data: NfoData) -> None:
+    if not _clean(data.code):
+        raise ValueError("番号为空")
+    if not path.is_file():
+        return
+    try:
+        old = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError:
+        return  # 允许修复已损坏的 XML
+    title = _clean(old.findtext("title"))
+    if title and title != data.code and not (_clean(data.title) or _clean(data.cn_title)):
+        raise ValueError("标题丢失")
+    new = build_tree(data).getroot()
+    fields = ("actor/name", "genre", "studio", "premiered", "director", "runtime", "plot", "originaltitle")
+    before = {k for k in fields if _clean(old.findtext(k))}
+    lost = {k for k in before if not _clean(new.findtext(k))}
+    if len(lost) >= 3 and len(lost) * 2 >= len(before) and lost.intersection(("plot", "originaltitle", "actor/name")):
+        raise ValueError("核心字段大量缺失：" + "、".join(sorted(lost)))
+
+
+def write(path: Path, data: NfoData, overwrite: bool = True) -> bool:
+    try:
+        with _WRITE_LOCK:
+            if path.exists() and not overwrite:
+                return False
+            _guard_overwrite(path, data)
+            atomic_write(path, render(data))
+            return True
+    except (OSError, ValueError) as exc:
         logger.warning(f"[刮削] 写 NFO 失败: {path} ({exc})")
         return False

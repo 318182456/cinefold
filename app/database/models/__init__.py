@@ -5,14 +5,14 @@ from app.database.models.cache import Cache
 from app.database.models.code import Code, CodeStatus
 from app.database.models.codealias import CodeAlias
 from app.database.models.datasource import DataSource
-from app.database.models.history import History
+from app.database.models.history import History, UpgradeDownload
 from app.database.models.deletionrecord import DeletionRecord
 from app.database.models.downloadrecord import DownloadRecord
 from app.database.models.downloadindex import TorrentManifest, TorrentFile
 from app.database.models.localindex import SubtitleDirectory, SubtitleFile
 from app.database.models.resourcepost import ResourcePost, CrawlerAttempt
 from app.database.models.imagecache import ImageCacheFile
-from app.database.models.medialink import MediaLink
+from app.database.models.medialink import MediaLink, MediaTrash
 from app.database.models.mediamerge import MediaMerge
 from app.database.models.passkey import Passkey
 from app.database.models.pendingdelete import PendingDelete
@@ -35,8 +35,8 @@ __all__ = [
     'SubtitleDirectory', 'SubtitleFile',
     'TorrentManifest', 'TorrentFile',
     'DeletionRecord',
-    "Actor", "ActorProfile", "EmbyCollectionLink", "Cache", "Code", "CodeAlias", "CodeStatus", "DataSource", "History", "DownloadRecord",
-    "MediaLink", "MediaMerge", "Passkey", "PendingDelete", "Review", "User", "WatchDir",
+    "Actor", "ActorProfile", "EmbyCollectionLink", "Cache", "Code", "CodeAlias", "CodeStatus", "DataSource", "History", "UpgradeDownload", "DownloadRecord",
+    "MediaLink", "MediaTrash", "MediaMerge", "Passkey", "PendingDelete", "Review", "User", "WatchDir",
     "CodeProfile", "Collection", "CollectionItem", "DownloadProfile", "EmbyWatch",
     "LibraryPreference", "RuleExclusion", "SubscriptionRule",
     "PlaybackSession", "PlaybackSpan",

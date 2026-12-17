@@ -13,6 +13,7 @@ const data = ref({ items: [], total: 0 }), keyword = ref(''), status = ref(''), 
 const loading = ref(false), error = ref(''), selected = ref(null), detail = ref(null), detailError = ref(''), subscribing = ref('')
 const importing = ref(false), importSummary = ref(null)
 const phases = { completed: '已完成', partial: '部分失败', failed: '执行失败', running: '执行中', interrupted: '中断待核对' }
+const actions = { trash: '移入回收站', trash_restore: '恢复播放文件', trash_purge: '清空回收项', record_remove: '仅清关联记录，未删文件' }
 const sources = { emby: 'Emby 删除回调', cleanup: '系统 / 手动联动清理', manual: '手动清除记录', prune: '失效记录清理', log_import: '旧日志补录' }
 const date = value => value ? new Date(value).toLocaleString('zh-CN') : '—'
 let request = 0, detailRequest = 0, disposed = false, timer
@@ -80,7 +81,7 @@ onUnmounted(() => { disposed = true; request++; detailRequest++; clearTimeout(ti
     <article v-for="row in data.items" :key="row.id" class="card space-y-2">
       <div class="flex items-center justify-between gap-2"><span class="font-mono text-sm text-brand">{{ row.code || '未识别番号' }}</span><span class="badge" :class="['partial','failed','interrupted'].includes(row.status) ? 'bg-amber-500/10 text-amber-400' : 'bg-gray-800 text-gray-400'">{{ phases[row.status] || row.status }}</span></div>
       <p v-if="row.title" class="line-clamp-2 text-sm text-gray-300">{{ row.title }}</p>
-      <p class="text-xs text-gray-500">{{ date(row.created_at) }} · {{ sources[row.source] || row.source }} · {{ row.action === 'record_remove' ? '仅清关联记录，未删文件' : '联动清理' }}</p>
+      <p class="text-xs text-gray-500">{{ date(row.created_at) }} · {{ sources[row.source] || row.source }} · {{ actions[row.action] || '联动清理' }}</p>
       <p class="truncate text-xs text-gray-500" :title="row.link_path">{{ row.link_path }}</p>
       <div class="flex flex-wrap gap-2"><button class="btn-ghost !text-xs" @click="show(row)">查看删除明细</button><button v-if="row.code && row.status !== 'running'" class="btn-ghost !text-xs" :disabled="!!subscribing" @click="resubscribe(row)">{{ subscribing === row.id ? '订阅中…' : '重新订阅' }}</button><RouterLink v-if="row.code" :to="{ name:'Search',query:{keyword:row.code} }" class="btn-ghost !text-xs">查看影片</RouterLink></div>
     </article>
@@ -91,6 +92,7 @@ onUnmounted(() => { disposed = true; request++; detailRequest++; clearTimeout(ti
       <div v-else class="space-y-4 text-xs text-gray-400">
         <p>{{ sources[detail.source] || detail.source }} · {{ phases[detail.status] }} · {{ date(detail.created_at) }} → {{ date(detail.finished_at) }}</p>
         <div v-if="detail.snapshot.provenance?.kind === 'log_import'" class="space-y-2 rounded-lg bg-amber-500/5 p-2 text-amber-300"><p>{{ detail.snapshot.provenance.note }}</p><p class="break-all">证据：{{ detail.snapshot.provenance.file }}:{{ detail.snapshot.provenance.line }} → {{ detail.snapshot.provenance.finished_file }}:{{ detail.snapshot.provenance.finished_line }}；日志时区 {{ detail.snapshot.provenance.timezone }}</p><p v-if="detail.result.summary">完成汇总：种子 {{ detail.result.summary.torrents }} · 文件 {{ detail.result.summary.files }} · 附属 {{ detail.result.summary.sidecars }} · 目录 {{ detail.result.summary.directories }} · 错误 {{ detail.result.summary.errors }}</p></div>
+        <p v-if="detail.action.startsWith('trash')">{{ actions[detail.action] }} · 保留下载源与种子</p>
         <p v-if="detail.action === 'record_remove'">仅清除关联记录，未删除视频或下载器任务。</p>
         <p v-if="detail.status === 'interrupted'" class="text-amber-400">服务中断，部分操作可能已执行。请核对以下路径和下载器；不会自动重新删除。</p>
         <section><h3 class="mb-2 text-gray-200">删除前的关联</h3><div v-for="(row, i) in detail.snapshot.links || []" :key="i" class="mb-2 space-y-1 break-all"><p>{{ row.code }}</p><p>源文件：{{ row.source_path || '未登记' }}</p><p>播放文件：{{ row.link_path }}</p></div></section>

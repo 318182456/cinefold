@@ -15,7 +15,7 @@ def _short(value, limit):
 
 def snapshot(meta, items, links, elapsed):
     from app.modules.scrape.watermark import labels
-    names = {'sub':'中字', 'crack':'破解', 'leak':'流出', 'uncensored':'无码', 'censored':'有码', '4K':'4K', '8K':'8K'}
+    names = {'sub':'中字', 'ltx':'LTX', 'crack':'破解', 'leak':'流出', 'uncensored':'无码', 'censored':'有码', '4K':'4K', '8K':'8K'}
     detected = list(dict.fromkeys(names[label] for item in items for label in labels(item)))
     for item in items:
         for resolution in ('1080P','720P'):

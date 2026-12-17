@@ -1,4 +1,5 @@
 <script setup>
+import DetailPager from '@/components/DetailPager.vue'
 import MobileSection from '@/components/MobileSection.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import http from '@/api'
@@ -16,6 +17,24 @@ const data = ref({ roots: [], items: [], total: 0, size: 30, counts: {}, warning
 const root = ref(''), keyword = ref(''), status = ref(''), page = ref(1), selected = ref([])
 const job = ref({ running: false, results: [], total: 0, done: 0, ok: 0 })
 const dialog = ref(false), drafts = ref([]), submitting = ref(false)
+const operation = ref('scrape')
+const maintenance = {
+  reorganize: ['保留原数据重整理', '按当前目录和命名规则调整播放硬链接和专属附属文件。保留下载源，不联网。'],
+  translate: ['仅重新翻译标题', '仅请求翻译服务，更新数据库标题及对应 NFO，保留原文和简介。'],
+  nfo: ['仅重新生成 NFO', '使用本地资料重写 NFO，可能替换手动编辑的字段。'],
+  watermark: ['仅重新生成水印', '从本地原图按当前设置重绘，关闭水印将恢复无角标图片。'],
+}
+const previewPaths = ref([]), previewTokens = ref({})
+const canMaintain = computed(() => drafts.value.length && drafts.value.every(r => r.linked))
+const isMaintenance = computed(() => !!maintenance[operation.value])
+async function planPaths() {
+  submitting.value = true
+  try {
+    const result = await http.post('/scrape/jobs/preview', { action: 'reorganize', items: drafts.value.map(({path}) => ({path})) })
+    previewPaths.value = result.paths
+    previewTokens.value = result.tokens
+  } catch (err) { toast.error(err.message) } finally { submitting.value = false }
+}
 const options = ref({ overwrite: false, refresh_metadata: false, fetch_meta: true, force: false })
 const detailOpen = ref(false), detailRow = ref(null)
 const rebuildOpen = ref(false), rebuildBusy = ref(false), rebuildKnown = ref(false)
@@ -218,11 +237,20 @@ const stats = computed(() => {
   ]
 })
 function showDetail(row) { detailRow.value = row; detailOpen.value = true }
+async function turnDetail(step) {
+  const before = page.value
+  page.value += step
+  selected.value = []
+  const ok = await load()
+  if (!ok) { page.value = before; return }
+  const next = data.value.items.at(step > 0 ? 0 : -1)
+  if (detailOpen.value && next) showDetail(next)
+}
 function processDetail(detail) { detailOpen.value = false; open([{ ...detailRow.value, code: detail.code, links: detail.links }], !!detail.links.length) }
 function filterStatus(value) { status.value = value; search(); revealDetails('source-video-results') }
-const LABELS = { pending: '未刮削', complete: '已刮削', kept_existing: '已保留已有版本', incomplete: '产物缺失', failed: '刮削失败', unrecognized: '需指定番号', downloading: '下载中', queued: '排队中', running: '刮削中', interrupted: '上次中断', cancelled: '已停止', empty: '空文件', ignored: '已跳过广告' }
+const LABELS = { incremental: '增量重跑候选', trashed: '已回收', pending: '未刮削', complete: '已刮削', kept_existing: '已保留已有版本', incomplete: '产物缺失', failed: '刮削失败', unrecognized: '需指定番号', downloading: '下载中', queued: '排队中', running: '刮削中', interrupted: '上次中断', cancelled: '已停止', empty: '空文件', ignored: '已跳过广告' }
 let request = 0, timer, indexTimer, disposed = false, initialIndexRequested = false
-const selectable = row => !rebuildLocked.value && !['downloading', 'queued', 'running', 'empty', 'ignored'].includes(row.status)
+const selectable = row => !rebuildLocked.value && !['downloading', 'queued', 'running', 'empty', 'ignored', 'trashed'].includes(row.status)
 const allSelected = computed(() => data.value.items.filter(selectable).length > 0 && data.value.items.filter(selectable).every(r => selected.value.includes(r.path)))
 const selectedRows = computed(() => data.value.items.filter(r => selected.value.includes(r.path)))
 const formatSize = size => size >= 1073741824 ? `${(size / 1073741824).toFixed(2)} GB` : `${(size / 1048576).toFixed(1)} MB`
@@ -237,7 +265,8 @@ async function load() {
     if (result.inventory.running) scheduleIndexPoll()
     else if (result.needs_refresh && !initialIndexRequested && !rebuildLocked.value) { initialIndexRequested = true; refreshIndex() }
     selected.value = selected.value.filter(path => result.items.some(r => r.path === path && selectable(r)))
-    if (!result.items.length && page.value > 1 && result.total > 0) { page.value = Math.ceil(result.total / result.size); await load() }
+    if (!result.items.length && page.value > 1 && result.total > 0) { page.value = Math.ceil(result.total / result.size); return load() }
+    return true
   } catch (e) { if (!disposed && id === request) toast.error(e.message) } finally { if (id === request) loading.value = false }
 }
 function search() { page.value = 1; selected.value = []; load() }
@@ -264,7 +293,9 @@ async function pollIndex() {
 }
 function open(rows, overwrite = false, force = false) {
   if (rebuildLocked.value) return
-  drafts.value = rows.map(r => ({ path: r.path, name: r.name, code: r.code || '' }))
+  operation.value = status.value === 'incremental' && !force ? 'incremental' : 'scrape'
+  previewPaths.value = []
+  drafts.value = rows.map(r => ({ linked: !!r.links?.length, path: r.path, name: r.name, code: r.code || '' }))
   options.value = { overwrite, refresh_metadata: false, fetch_meta: true, force }
   dialog.value = true
 }
@@ -294,10 +325,10 @@ async function poll() {
 }
 async function start() {
   if (rebuildLocked.value) return
-  if (!drafts.value.length || drafts.value.some(r => !r.code.trim())) { toast.error('请为每个视频填写番号'); return }
+  if (!drafts.value.length || !isMaintenance.value && drafts.value.some(r => !r.code.trim())) { toast.error('请为每个视频填写番号'); return }
   submitting.value = true
   try {
-    job.value = await http.post('/scrape/jobs', { items: drafts.value.map(({ path, code }) => ({ path, code: code.trim() })), ...options.value })
+    job.value = await http.post('/scrape/jobs', { items: drafts.value.map(({ path, code }) => ({ path, code: code.trim() })), ...(operation.value === 'scrape' ? options.value : {}), action: operation.value, tokens: operation.value === 'reorganize' ? previewTokens.value : {} })
     dialog.value = false; selected.value = []; await load(); poll()
   } catch (e) { toast.error(e.message) } finally { submitting.value = false }
 }
@@ -366,11 +397,13 @@ onUnmounted(() => { disposed = true; request++; rebuildRequest++; clearTimeout(t
       <input v-model="keyword" class="input min-w-36 flex-1" placeholder="搜索文件名、路径、番号或标题" aria-label="搜索源视频" />
       <select v-model="status" class="input !w-auto" aria-label="刮削状态筛选" @change="search"><option value="">全部状态</option><option v-for="(label, value) in LABELS" :key="value" :value="value">{{ label }}{{ data.counts[value] ? ` (${data.counts[value]})` : '' }}</option></select>
       <button class="btn-ghost" :disabled="loading">搜索</button><button type="button" class="btn-ghost" :disabled="rebuildLocked || inventory.running || !data.roots.length" @click="refreshIndex">{{ inventory.running ? '扫描中…' : '扫描目录更新清单' }}</button>
+      <button type="button" class="btn-ghost" :disabled="rebuildLocked || inventory.running || job.running || !data.roots.length" @click="status = 'incremental'; page = 1; selected = []; refreshIndex(); load()">扫描增量重跑项</button>
+      <p v-if="status === 'incremental'" class="w-full text-xs text-gray-500">按当前目录与搜索条件列出新增、失败、停止或中断的视频，跳过已完成项。核对后勾选并批量处理。</p>
     </form>
     </MobileSection>
     <div class="flex flex-wrap items-center gap-3 border-t border-gray-800 pt-3">
       <label class="flex cursor-pointer items-center gap-2 text-xs text-gray-400"><input type="checkbox" :checked="allSelected" aria-label="选择当前页可处理视频" @change="toggleAll" />全选当前页</label>
-      <button v-if="selectedRows.length" class="btn-primary !px-3 !py-1.5 !text-xs" :disabled="rebuildLocked || !selectedRows.length || job.running" @click="open(selectedRows)">批量刮削{{ selectedRows.length ? ` · ${selectedRows.length}` : '' }}</button>
+      <button v-if="selectedRows.length" class="btn-primary !px-3 !py-1.5 !text-xs" :disabled="rebuildLocked || !selectedRows.length || job.running" @click="open(selectedRows)">{{ status === 'incremental' ? '增量重跑' : '批量刮削' }}{{ selectedRows.length ? ` · ${selectedRows.length}` : '' }}</button>
       <button v-if="selectedRows.length" class="btn-ghost !px-3 !py-1.5 !text-xs text-amber-400" :disabled="rebuildLocked || !selectedRows.length || job.running" @click="open(selectedRows, true, true)">强制重新刮削{{ selectedRows.length ? ` · ${selectedRows.length}` : '' }}</button>
       <span class="ml-auto text-xs text-gray-500">{{ data.total }} 个视频<span v-if="keyword"> · 概况已按搜索条件筛选</span></span>
     </div>
@@ -398,11 +431,33 @@ onUnmounted(() => { disposed = true; request++; rebuildRequest++; clearTimeout(t
     </div>
     <div v-if="data.total > data.size" class="flex items-center justify-center gap-4"><button class="btn-ghost" :disabled="page <= 1 || loading" @click="changePage(-1)">上一页</button><span class="text-xs text-gray-500">{{ page }} / {{ Math.max(1, Math.ceil(data.total / data.size)) }}</span><button class="btn-ghost" :disabled="page * data.size >= data.total || loading" @click="changePage(1)">下一页</button></div>
     </div>
-    <ScrapeMetadataDetail v-model:open="detailOpen" :row="detailRow" :status-label="LABELS[detailRow?.status] || detailRow?.status || ''" allow-process :process-disabled="rebuildLocked || !detailRow || !selectable(detailRow) || job.running" @process="processDetail" />
+    <ScrapeMetadataDetail v-model:open="detailOpen" :row="detailRow" :status-label="LABELS[detailRow?.status] || detailRow?.status || ''" allow-process :process-disabled="rebuildLocked || !detailRow || !selectable(detailRow) || job.running" @process="processDetail">
+      <template #pager="{ locked }">
+        <DetailPager :items="data.items" :current="detailRow" field="path" :page="page" :size="data.size"
+          :total="data.total" :busy="loading" :locked="locked" @select="showDetail" @turn="turnDetail" />
+      </template>
+    </ScrapeMetadataDetail>
     <ModalDialog v-model:open="dialog" title="指定番号与手动刮削" size="2xl" scrollable>
       <div class="space-y-4">
+        <label class="block space-y-1 text-sm">处理方式
+          <select v-model="operation" class="input" :disabled="submitting" @change="previewPaths = []">
+            <option value="scrape">手动刮削</option>
+            <option v-if="status === 'incremental'" value="incremental">增量重跑</option>
+            <option v-for="(entry, key) in maintenance" :key="key" :value="key" :disabled="!canMaintain">{{ entry[0] }}{{ canMaintain ? '' : '（仅已入库）' }}</option>
+          </select>
+        </label>
+        <template v-if="isMaintenance">
+          <p class="text-xs text-gray-400">{{ maintenance[operation][1] }}</p>
+          <p v-for="row in drafts" :key="row.path" class="break-all text-xs">{{ row.name }}</p>
+          <template v-if="operation === 'reorganize'">
+            <button class="btn-ghost" :disabled="submitting" @click="planPaths">试算重整理路径</button>
+            <p v-for="path in previewPaths" :key="path" class="break-all font-mono text-xs text-brand">{{ path }}</p>
+          </template>
+        </template>
+        <template v-else>
         <p class="text-xs text-gray-500">每个文件使用自己的番号，同番号的分集会合并处理。请确认视频已下载完成；已有入库关联时优先更新原位置。此操作不删除源视频。</p>
         <div v-for="row in drafts" :key="row.path" class="space-y-2 rounded-lg bg-gray-800/50 p-3"><p class="break-all text-xs text-gray-300">{{ row.name }}</p><div class="flex flex-wrap items-center gap-2"><input v-model="row.code" class="input !w-44 font-mono" placeholder="如 SONE-725" :aria-label="`${row.name} 的指定番号`" maxlength="128" /><button class="text-xs text-brand" :disabled="rebuildLocked || !row.code.trim() || submitting" @click="preview(row)">用此番号试算路径</button></div></div>
+        <template v-if="operation === 'scrape'">
         <label class="flex items-start gap-2 text-sm text-amber-300"><input v-model="options.force" type="checkbox" class="mt-1" /><span>强制重新刮削<span class="mt-1 block text-xs text-gray-500">跳过旧资料和图片缓存，重新联网获取并覆盖 NFO、图片。取不到新元数据则失败，保留现有文件；源视频保留。</span></span></label>
         <details v-if="!options.force" class="space-y-3 rounded-lg border border-gray-700 p-3"><summary class="cursor-pointer text-sm text-gray-400">本次任务选项 · {{ options.overwrite ? '覆盖 NFO/图片' : '仅补缺失产物' }}</summary>
         <label class="flex items-center gap-2 text-sm text-gray-400"><input v-model="options.fetch_meta" type="checkbox" @change="toggleFetch" />联网补全缺失资料</label>
@@ -410,7 +465,9 @@ onUnmounted(() => { disposed = true; request++; rebuildRequest++; clearTimeout(t
         <p class="text-[11px] text-gray-500">更新本轮返回的字段，未返回字段保留。</p>
         <label class="flex items-center gap-2 text-sm text-gray-400"><input v-model="options.overwrite" type="checkbox" />覆盖已有 NFO 和图片</label><p class="text-[11px] text-gray-500">再次刮削默认开启。本次选项不修改设置页中的自动任务规则。</p>
         </details>
-        <button class="btn-primary" :disabled="rebuildLocked || submitting || job.running || !drafts.length || drafts.some(r => !r.code.trim())" @click="start">{{ submitting ? '加入任务中…' : `开始处理 ${drafts.length} 个视频` }}</button>
+        </template>
+        </template>
+        <button class="btn-primary" :disabled="rebuildLocked || submitting || job.running || !drafts.length || (operation === 'reorganize' && !previewPaths.length) || !isMaintenance && drafts.some(r => !r.code.trim())" @click="start">{{ submitting ? '加入任务中…' : `开始处理 ${drafts.length} 个视频` }}</button>
       </div>
     </ModalDialog>
     <ModalDialog v-model:open="rebuildOpen" title="全部重新刮削" size="2xl" scrollable>

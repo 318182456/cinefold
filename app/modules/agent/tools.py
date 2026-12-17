@@ -170,6 +170,21 @@ def tool_list_actors(args: dict) -> dict:
         }
 
 
+def tool_media_maintenance(args: dict) -> dict:
+    """只读，复用管理页的源清单与回收记录。"""
+    from app.services import mediatrash, scrapesources
+    keyword = str(args.get('keyword') or '').strip()
+    if args.get('view') == 'trash':
+        items = [row for row in mediatrash.list_items()['items']
+                 if not keyword or keyword.casefold() in row['code'].casefold()]
+        return {'total': len(items), 'items': [{k: item[k] for k in ('code', 'status', 'link_path', 'created_at')}
+                                               for item in items[:20]]}
+    result = scrapesources.list_videos(keyword=keyword,
+        status='incremental' if args.get('view') == 'incremental' else '', size=20)
+    return {'total': result['total'], 'counts': result['counts'], 'items': result['items'],
+            'job': {k: v for k, v in result['job'].items() if k != 'results'}}
+
+
 def tool_list_tasks(_: dict) -> dict:
     """定时任务及下次执行时间。"""
     from app.scheduler import list_jobs
@@ -430,6 +445,16 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "media_maintenance",
+            "description": "只读查询入库清单与正在运行的维护任务、增量重跑候选或媒体回收站，最多返回20项。不会发起扫描或修改文件。",
+            "parameters": {"type": "object", "properties": {
+                "keyword": {"type": "string", "description": "番号关键词"},
+                "view": {"type": "string", "enum": ["inventory", "incremental", "trash"]}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_tasks",
             "description": "查询定时任务列表与下次执行时间，判断调度器是否在跑。",
             "parameters": {"type": "object", "properties": {}},
@@ -540,6 +565,7 @@ REGISTRY = {
     "query_codes": tool_query_codes,
     "code_detail": tool_code_detail,
     "list_actors": tool_list_actors,
+    "media_maintenance": tool_media_maintenance,
     "list_tasks": tool_list_tasks,
     "read_logs": tool_read_logs,
     "list_downloads": tool_list_downloads,
@@ -636,6 +662,20 @@ def tool_catalog(args):
     return result
 
 
+def tool_wash_preview(args):
+    from app.services import mediawash, ptupgrade, washpolicy
+    kind = args.get('view') or 'policy'
+    if kind == 'policy':
+        return washpolicy.get_policy()
+    code = str(args.get('code') or '').strip()
+    if not code:
+        return {'error': '试算需要指定番号'}
+    if kind == 'pt':
+        return ptupgrade.preview(code)
+    plan = mediawash.run(code)
+    return {key: value for key, value in plan.items() if key not in ('token', 'preview_id')}
+
+
 def tool_actor_profile(args):
     from app.services.actorprofile import profile
     return profile(str(args.get('name') or ''),size=ROW_LIMIT)
@@ -677,7 +717,8 @@ def tool_propose_resource(args):
 for _name,_handler,_description,_properties,_required in [
     ('get_rank',tool_rank,'查询可用榜单或某榜单的本地快照；refreshing 表示后台更新中，不代表新榜单已取得。',{'rank':{'type':'string','enum':list(RANKS)}},[]),
     ('browse_resources',tool_catalog,'搜索原生爬虫已入库的本地资源，返回真实资源 key；不会订阅或下载。',{'keyword':{'type':'string'},'source':{'type':'string'}},[]),
-    ('actor_profile',tool_actor_profile,'查询已保存演员资料、作品和在库统计，不自动同步或订阅。',{'name':{'type':'string'}},['name']),
+    ('wash_preview', tool_wash_preview, '只读查看洗版策略或试算指定番号。stock 比较存量，pt 按订阅过滤条件搜索可升级的 PT 资源。不会下载或回收。', {'view': {'type':'string','enum':['policy','stock','pt']}, 'code':{'type':'string'}}, []),
+    ('actor_profile',tool_actor_profile,'查询已保存演员资料、别名、头像锁定状态、作品和在库统计，不自动同步或订阅。',{'name':{'type':'string'}},['name']),
     ('crawler_status',tool_crawlers,'查询各论坛抓取状态、失败明细、进度和原任务参数。',{},[]),
     ('propose_task',tool_propose_task,'对真实任务 ID 生成后台执行提案；只在用户确认后提交任务，不代表任务执行完成。crawl_avbase_date 可传 ISO 日期 day，不修改全局设置。',{'job_id':{'type':'string'},'day':{'type':'string','description':'YYYY-MM-DD，仅用于按日期抓取 Avbase'}},['job_id']),
     ('propose_resource_download',tool_propose_resource,'按 browse_resources 返回的资源 key 生成下载提案，确认后才推送到所选下载器，index 从 0 开始。',{'key':{'type':'string'},'index':{'type':'integer','minimum':0},'client':{'type':'string','enum':['qbittorrent','transmission']}},['key']),

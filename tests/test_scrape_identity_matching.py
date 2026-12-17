@@ -13,6 +13,7 @@ from app.modules.ladysite.identity import same_code, validate_page
     ('SSIS-0011', 'SSIS-001', False),
     ('SSIS-00001', 'SSIS-001', False),
     ('259LUXU-1234', 'LUXU-1234', False),
+    ('1RCT-00123', 'RCT-123', False),
     ('SSIS-001', 'SSIS-01', False),
     ('', '', False),
     ('not a code', 'invalid', False),
@@ -78,3 +79,27 @@ def test_identity_accepts_table_value_without_colon_and_full_width_header_value(
 def test_number_in_generic_title_does_not_use_filename_padding_heuristics():
     assert not validate_page('<h1>作品 SSIS-00001</h1>', 'https://example.test/v/hash', 'SSIS-001')
 
+
+
+@pytest.mark.parametrize('actual', ['SSIS-001-2', 'SSIS-001-OTHER', 'SSIS-001 SSIS-002', 'SSIS-0011'])
+def test_merge_rejects_partial_identity(actual):
+    from app.modules.scrape.merge import clean_detail
+    assert not clean_detail({'code': actual, 'banner': 'wrong'}, 'SSIS-001-LTX-C')
+    assert clean_detail({'code': 'ＳＳＩＳ－００１', 'title': 'correct'}, 'SSIS-001-LTX-C') == {'title': 'correct'}
+
+
+def test_dmm_search_and_detail_reject_lookalike_ids():
+    from app.modules.ladysite import dmm
+    html = '<a href="/detail/=/cid=ssis000011/">one</a><a href="/detail/=/cid=259luxu01234/">two</a>'
+    assert not dmm.html_to_detail_url(html, 'SSIS-001')
+    assert not dmm.html_to_detail_url(html, 'LUXU-1234')
+    assert dmm.html_to_detail_url(html, '259LUXU-1234').endswith('259luxu01234/')
+    page = '<table><tr><td>品番：</td><td>ssis00001</td></tr></table>'
+    assert validate_page(page, 'https://example.test/detail/=/cid=ssis00001/', 'SSIS-001')
+    assert not validate_page(page, 'https://example.test/detail/=/cid=ssis00002/', 'SSIS-001')
+    assert not validate_page(page, 'https://example.test/detail/=/cid=ssis00002/', 'SSIS-002')
+
+
+def test_page_rejects_wrong_main_number_and_matching_recommendation():
+    assert not validate_page('<h1>SSIS-002 推荐 SSIS-001</h1>', 'https://example.test/v/hash', 'SSIS-001')
+    assert not validate_page('<h1>FC2-PPV-1234567</h1>', 'https://example.test/article/1234568/', 'FC2-PPV-1234567')

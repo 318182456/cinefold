@@ -20,3 +20,15 @@ class History(DBBase):
     site: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     create_time: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class UpgradeDownload(DBBase):
+    """独立跟踪洗版任务，避免同番号旧做种提前完成新任务。"""
+    __tablename__ = "upgrade_download"
+
+    hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), index=True)
+    site: Mapped[str] = mapped_column(String(64))
+    torrent_id: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

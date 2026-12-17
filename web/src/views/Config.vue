@@ -391,14 +391,14 @@ const GROUPS = [
         fields: [
           { k: 'enabled', group: 'scrape_watermark', label: '启用水印', t: 'bool' },
           { k: 'targets', group: 'scrape_watermark', label: '作用图片', t: 'tags', suggestions: ['poster', 'thumb', 'fanart'] },
-          { k: 'types', group: 'scrape_watermark', label: '标记类型', t: 'tags', suggestions: ['sub', 'crack', 'leak', 'uncensored', 'censored', 'resolution'], hint: 'sub 字幕 / crack 破解 / leak 流出 / uncensored 无码 / censored 有码 / resolution 清晰度' },
+          { k: 'types', group: 'scrape_watermark', label: '标记类型', t: 'tags', suggestions: ['sub', 'ltx', 'crack', 'leak', 'uncensored', 'censored', 'resolution'], hint: 'sub 字幕 / ltx 无码 LTX / crack 破解 / leak 流出 / uncensored 无码 / censored 有码 / resolution 清晰度' },
           { k: 'layout', group: 'scrape_watermark', label: '布局', t: 'select', options: ['stack', 'clockwise', 'counterclockwise'], hint: 'stack 堆叠 / clockwise 顺时针 / counterclockwise 逆时针' },
           { k: 'corner', group: 'scrape_watermark', label: '起始位置', t: 'select', options: ['top_left', 'top_right', 'bottom_right', 'bottom_left'] },
           { k: 'scale', group: 'scrape_watermark', label: '大小（短边比例）', hint: '0.02～0.2，默认 0.07' },
           { k: 'offset_x', group: 'scrape_watermark', label: '横向边距比例', hint: '0～0.2' },
           { k: 'offset_y', group: 'scrape_watermark', label: '纵向边距比例', hint: '0～0.2' },
           { k: 'gap', group: 'scrape_watermark', label: '标记间距比例', hint: '0～0.1' },
-          ...[['sub', '字幕'], ['crack', '破解'], ['leak', '流出'], ['uncensored', '无码'], ['censored', '有码'], ['resolution', '4K / 8K']].map(([k, label]) => ({ k: `position_${k}`, group: 'scrape_watermark', label: `${label}固定位置`, t: 'select', options: ['auto', 'top_left', 'top_right', 'bottom_right', 'bottom_left'] })),
+          ...[['sub', '字幕'], ['ltx', 'LTX'], ['crack', '破解'], ['leak', '流出'], ['uncensored', '无码'], ['censored', '有码'], ['resolution', '4K / 8K']].map(([k, label]) => ({ k: `position_${k}`, group: 'scrape_watermark', label: `${label}固定位置`, t: 'select', options: ['auto', 'top_left', 'top_right', 'bottom_right', 'bottom_left'] })),
         ],
       },
       {
@@ -876,9 +876,9 @@ async function load() {
     hasLoaded.value = true
     form.scrape_duplicate_policy = data?.scrape_duplicate_policy || 'versions'
     form.scrape_watermark = {
-      enabled: false, targets: 'poster,thumb', types: 'sub,crack,leak,uncensored,censored,resolution',
+      enabled: false, targets: 'poster,thumb', types: 'sub,ltx,crack,leak,uncensored,censored,resolution',
       layout: 'stack', corner: 'top_left', scale: 0.07, offset_x: 0.015, offset_y: 0.015, gap: 0.01,
-      ...Object.fromEntries(['sub', 'crack', 'leak', 'uncensored', 'censored', 'resolution'].map(k => [`position_${k}`, 'auto'])),
+      ...Object.fromEntries(['sub', 'ltx', 'crack', 'leak', 'uncensored', 'censored', 'resolution'].map(k => [`position_${k}`, 'auto'])),
       ...(data?.scrape_watermark || {}),
     }
   } catch (err) {

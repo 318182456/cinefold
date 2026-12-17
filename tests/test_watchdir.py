@@ -247,6 +247,25 @@ def test_sync_with_target_dir_works_without_library_config(tmp_path, configure):
 # ----------------------------------------------------------------------
 # 正向同步
 # ----------------------------------------------------------------------
+def test_recycled_link_is_not_recreated_by_watch_rule(rule):
+    from app.services import mediatrash
+    from app.database.models.medialink import MediaTrash
+    rule_id, source_dir, library = rule
+    source = source_dir / 'abc.mp4'
+    source.write_bytes(b'movie')
+    assert not watchdir.sync_rule(rule_id).errors
+    link = library / 'sv' / source.name
+    item = mediatrash.move(str(link), dry_run=False)
+    try:
+        result = watchdir.sync_rule(rule_id)
+        assert result.skipped and not result.linked and not link.exists() and source.exists()
+        mediatrash.finish(item['id'])
+        assert link.samefile(source)
+    finally:
+        with session_scope() as session:
+            session.query(MediaTrash).filter_by(id=item['id']).delete()
+
+
 def test_sync_creates_hardlinks_and_records(rule):
     rule_id, source_dir, library = rule
     (source_dir / "2026").mkdir()

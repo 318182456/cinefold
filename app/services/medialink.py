@@ -522,6 +522,10 @@ def _lookup_links(link_path: str = "", code: str = "") -> list[MediaLink]:
                 return []
             if row is not None:
                 return [row]
+            from app.database.models.medialink import MediaTrash
+            from app.services.scrapeinventory import key
+            if session.scalar(select(MediaTrash.id).where(MediaTrash.link_key == key(link_path))):
+                return []
             # Emby 报的路径可能与登记时的分隔符或大小写不一致，退回按名字匹配
             name = Path(link_path).name
             if name:
@@ -1328,7 +1332,9 @@ def handle_media_deleted(
                 result.errors.append('全量重建的删除保护已启用；确认 Emby 扫描完成后再手动解除')
                 logger.warning(f'重建删除保护已阻止联动清理: {link_path or code}')
                 return result
-            return _handle_media_deleted(link_path, code, dry_run)
+            from app.services.scrape import _SCRAPE_LOCK
+            with _SCRAPE_LOCK:
+                return _handle_media_deleted(link_path, code, dry_run)
     except MaintenanceBusy as exc:
         result = DeleteResult(dry_run=dry_run)
         result.errors.append(str(exc))
@@ -1848,6 +1854,8 @@ def _handle_media_deleted(
                 if hold is not None:
                     session.delete(hold)
                     logger.info(f"[{result.code}] 删除已执行，撤销扣留观察: {path}")
+            from app.services.mediatrash import after_delete
+            after_delete(session, links, source_paths)
             # 历史记录一并清掉，否则订阅任务会认为该番号已下载而跳过。
             #
             # 依据是「本次的删除计划」而不是 result.torrents_deleted：后者记的是

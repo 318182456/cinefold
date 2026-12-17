@@ -25,7 +25,7 @@ from sqlalchemy import select
 from app.database.session import session_scope
 
 # 日期型番号：032416_267。与 utils.get_true_code 的归一化结果对齐
-_DATE_CODE_RE = re.compile(r"^\d{6}[-_]\d{2,4}$")
+_DATE_CODE_RE = re.compile(r"^\d{6}[-_]\d{2,4}(?:-(?:LTX(?:-CH?)?|CH?|UCH?|U))?$")
 
 # key, 显示名, 默认地址, 解析器, 直连是否必被拦, 番号路由规则
 #

@@ -11,7 +11,7 @@ from pyquery import PyQuery
 
 from app.modules.ladysite.base import ActorInfo, CodeInfo, SiteClient, join_list
 from app.modules.ladysite.identity import normalize_code, same_code
-from app.utils import get_true_code
+from app.utils import CODE_PATTERN, get_true_code
 
 HOST = "https://www.javbus.com"
 
@@ -84,11 +84,11 @@ class Bus:
 
             title = (doc("h3").eq(0).text() or "").strip()
             # 标题以番号开头，去掉后是真正的片名
-            title_code = normalize_code(title)
-            if title_code:
-                info.code = title_code
-            if title.upper().startswith(info.code.upper()):
-                title = title[len(info.code):].strip()
+            leading = CODE_PATTERN.match(title)
+            if leading:
+                info.code = normalize_code(leading[1])
+                if info.code:
+                    title = title[leading.end():].strip()
             info.title = title
 
             for item in doc(".info p").items():

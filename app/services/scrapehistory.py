@@ -43,10 +43,22 @@ class AutomaticTask:
             raise
 
     def process(self, code, items, **kwargs):
+        from app.services import scrape
+        with scrape._code_lock(code):
+            return self._process_locked(code, items, **kwargs)
+
+    def _process_locked(self, code, items, **kwargs):
         from app.services import scrape, scrapesources
         scrapesources.record_attempt(items, code, status='running', job_id=self.job_id)
         try:
-            result = scrape.scrape_group(code, items, **kwargs)
+            # 目录监控与下载完成可能同时选中了同一组。持锁后按源文件复核，
+            # 已完整登记则复用结果，不重复请求数据源或再次通知。
+            from app.services.scrapewatch import completed_links
+            links = completed_links(code, items)
+            if links:
+                result = scrape.ScrapeResult(code=code, links=links, warnings=['影片已完成入库，跳过重复处理'])
+            else:
+                result = scrape.scrape_group(code, items, **kwargs)
         except Exception as exc:
             logger.exception(f'[{code}] 自动刮削失败')
             result = scrape.ScrapeResult(code=code, error=str(exc) or type(exc).__name__)
@@ -164,7 +176,7 @@ def _plain(row, live):
     phase = 'interrupted' if row.phase in _ACTIVE and not running else row.phase
     return {key:getattr(row,key) for key in ('job_id','kind','parent_id','total','done','ok','error',
             'quarantine_dir','started_at','finished_at')} | {
-        'phase':phase, 'running':running, 'failed':max(0,row.done-row.ok), 'pending':max(0,row.total-row.done),
+        'action': (row.options or {}).get('action', 'scrape'), 'phase':phase, 'running':running, 'failed':max(0,row.done-row.ok), 'pending':max(0,row.total-row.done),
         'can_resume':not running and phase != 'completed' and (row.kind in ('manual','automatic') or bool(row.quarantine_dir)),
         'can_retry_failed':not running and row.done>row.ok and (row.kind in ('manual','automatic') or bool(row.quarantine_dir))}
 
@@ -269,7 +281,7 @@ def resume(job_id, mode='unfinished'):
         return scraperecovery.start(job_id,mode)
     if not sources:
         raise ValueError('没有符合条件的未完成或失败影片')
-    return scrapesources.start(sources, **{key:options[key] for key in ('overwrite','refresh_metadata','fetch_meta','force') if key in options}, parent_job_id=job_id)
+    return scrapesources.start(sources, **{key:options[key] for key in ('overwrite','refresh_metadata','fetch_meta','force','action','tokens') if key in options}, parent_job_id=job_id)
 
 
 def remove(job_id):

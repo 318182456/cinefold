@@ -40,6 +40,8 @@ class SourceVideoRequest(BaseModel):
 
 
 class SourceJobRequest(BaseModel):
+    tokens: dict[str, str] = Field(default_factory=dict, max_length=500)
+    action: Literal['scrape', 'incremental', 'translate', 'nfo', 'watermark', 'reorganize'] = 'scrape'
     items: list[SourceVideoRequest] = Field(min_length=1, max_length=500)
     overwrite: bool = False
     refresh_metadata: bool = False
@@ -227,12 +229,22 @@ def source_inventory_status(current_user: str = Depends(get_current_user)):
     return ResponseEntity.ok(state())
 
 
+@router.post("/jobs/preview")
+def preview_source_job(body: SourceJobRequest, current_user: str = Depends(get_current_user)):
+    from app.services.scrapesources import preview_reorganize
+    try:
+        return ResponseEntity.ok(preview_reorganize([i.model_dump() for i in body.items]))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.post("/jobs")
 def start_source_job(body: SourceJobRequest, current_user: str = Depends(get_current_user)):
     from app.services.scrapesources import start
     try:
         return ResponseEntity.ok(start([i.model_dump() for i in body.items], overwrite=body.overwrite,
-            refresh_metadata=body.refresh_metadata, fetch_meta=body.fetch_meta, **({'force': True} if body.force else {})))
+            refresh_metadata=body.refresh_metadata, fetch_meta=body.fetch_meta,
+            **({'action': body.action, 'tokens': body.tokens} if body.action != 'scrape' else {}), **({'force': True} if body.force else {})))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -732,3 +744,45 @@ def fields(current_user: str = Depends(get_current_user)):
         # 前端据此决定要不要提示「高级语法不可用」
         "jinja_available": HAS_JINJA,
     })
+
+
+class ArtifactRequest(BaseModel):
+    link_path: str = Field(min_length=1, max_length=4000)
+    code: str = Field(min_length=1, max_length=64)
+    kind: Literal['subtitle', 'poster']
+
+
+class ArtifactSaveRequest(ArtifactRequest):
+    revision: str = Field(min_length=64, max_length=64)
+    content: str = Field(min_length=1, max_length=11_184_812)
+    suffix: str = Field(default='', max_length=5)
+    overwrite: bool = False
+
+
+@router.post('/artifacts/state')
+def artifact_state(body: ArtifactRequest, current_user: str = Depends(get_current_user)):
+    from app.services import scrapeeditor
+    try:
+        return ResponseEntity.ok(scrapeeditor.state(**body.model_dump()))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post('/artifacts/candidates')
+def subtitle_candidates(body: ArtifactRequest, current_user: str = Depends(get_current_user)):
+    from app.services import scrapeeditor
+    if body.kind != 'subtitle':
+        raise HTTPException(400, '请选择字幕')
+    try:
+        return ResponseEntity.ok(scrapeeditor.candidates(body.link_path, body.code))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post('/artifacts/save')
+def save_artifact(body: ArtifactSaveRequest, current_user: str = Depends(get_current_user)):
+    from app.services import scrapeeditor
+    try:
+        return ResponseEntity.ok(scrapeeditor.save(**body.model_dump()))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc

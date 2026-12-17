@@ -77,3 +77,22 @@ def test_agent_can_list_and_read_archived_logs(logs):
     (logs / name).write_text('2026-10-22 | WARNING | ADN-737-C\n', encoding='utf-8')
     assert tool_read_logs({'list_files': True})['files'][0]['name'] == name
     assert tool_read_logs({'filename': name, 'keyword': 'ADN-737'})['returned'] == 1
+
+
+def test_export_diagnostics_omits_raw_fields_and_respects_filter(logs):
+    from app.api.endpoints import get_current_user
+    from app.api.endpoints.config import router
+    log.LOG_FILE.write_text(
+        '2026-12-01 10:12:30 | WARNING  | app.services.scrape:load:101 - timeout https://invalid/secret token=secret\n'
+        'secret stack trace\n'
+        '2026-12-01 10:13:30 | INFO     | app.services.scrape:load:102 - done\n', encoding='utf8')
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    assert client.get('/logs/diagnostics').status_code in (401, 403)
+    app.dependency_overrides[get_current_user] = lambda: 'test'
+    text = client.get('/logs/diagnostics').json()['data']['text']
+    assert 'secret' not in text and '10:12:30 | WARNING | scrape | 101 | 请求超时' in text
+    assert '有效记录 2 条' in text
+    assert '10:13:30' not in client.get('/logs/diagnostics?level=WARNING').json()['data']['text']
+    assert client.get('/logs/diagnostics?filename=../private').json()['code'] == 400

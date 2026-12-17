@@ -649,6 +649,12 @@ def _sync_rule_locked(rule_id: int, dry_run: bool = False) -> SyncResult:
         and str(s) not in deleted_sources
     ]
 
+    if todo:
+        from app.services.mediatrash import blocked_sources
+        blocked = blocked_sources(source for _, source in todo)
+        result.skipped.extend(f'已回收，跳过自动建链: {source}' for source in sorted(blocked))
+        todo = [(target, source) for target, source in todo if str(source) not in blocked]
+
     # 建之前先认领：目标目录里可能已经有指向同一份数据的硬链接了（刮削工具
     # 建的，路径按它的规则组织，与我们算出来的对不上）。不认领就会重复建，
     # 媒体库里凭空多出一部同样的片子。

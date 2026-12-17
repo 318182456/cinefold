@@ -1,9 +1,12 @@
 <script setup>
 import { useVisibleTimers } from '@/composables/useVisibleTimers'
 const { setTimeout, clearTimeout, setInterval, clearInterval } = useVisibleTimers()
+import http from '@/api'
+import ActorManagement from '@/components/ActorManagement.vue'
 import PagePanel from '@/components/PagePanel.vue'
 import MobileSection from '@/components/MobileSection.vue'
-import { computed, onUnmounted, ref, watch } from 'vue'
+import DetailPager from '@/components/DetailPager.vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   listActors, subscribeActor, cancelActor, proxyImage, getActorProfile,
@@ -29,11 +32,34 @@ const syncPollError = ref(''), batchBusy = ref(false), batchResult = ref(null)
 const photos = ref({ running: false }), photoError = ref('')
 const loadedProfileScope = ref('')
 let photoTimer, photoBusy = false
+const profileBatchBusy = ref(false)
+async function fillProfiles() {
+  if (profileBatchBusy.value || photos.value.running) return
+  profileBatchBusy.value = true
+  photoError.value = ''
+  try {
+    photos.value = await http.post('/actors/photos', { names: items.value.map(row => row.name), profiles: true })
+    if (photos.value.running) {
+      if (!photos.value.profiles) toast.info('已有头像任务正在运行，请完成后重试')
+      schedulePhotoPoll()
+    }
+    else if (photos.value.skipped) toast.success('本页演员资料已齐全')
+  } catch (err) { photoError.value = err.message }
+  finally { profileBatchBusy.value = false }
+}
+async function afterEdit() {
+  await loadProfile()
+  await loadDirectory()
+}
 function missingPhotos() {
   return selectedName.value ? (profile.value && (!actor.value.photo || actor.value.needs_name_lookup) ? [actorName.value] : [])
     : items.value.filter(item => !item.photo || item.needs_name_lookup).map(item => item.name)
 }
 async function fillPhotos(force = false) {
+  if (photos.value.profiles && !force && !photos.value.running) {
+    const visible = selectedName.value ? [actorName.value] : items.value.map(row => row.name)
+    if (visible.some(name => photos.value.names?.includes(name))) return
+  }
   if (disposed || photoBusy || photos.value.running) return
   const names = missingPhotos()
   if (!names.length) return
@@ -249,7 +275,21 @@ async function subscribeWorks() {
   } catch (err) { if (!disposed && selectedName.value === name && id === batchRequest) toast.error(err.message) }
   finally { if (!disposed && selectedName.value === name && id === batchRequest) batchBusy.value = false }
 }
-watch(() => route.query.name, value => {
+const panel = ref(null)
+let directoryScroll = 0
+const directoryActor = computed(() => items.value.find(row => row.name === selectedName.value))
+async function turnActor(step) {
+  const before = directoryPage.value
+  directoryPage.value += step
+  await loadDirectory()
+  if (directoryError.value || !items.value.length) { directoryPage.value = before; return }
+  directoryScroll = 0
+  if (selectedName.value) openProfile(items.value.at(step > 0 ? 0 : -1).name)
+}
+watch(() => route.query.name, (value, old) => {
+  const content = panel.value?.$el.querySelector('.page-panel-content')
+  if (!old && value && content) directoryScroll = content.scrollTop
+  if (content) nextTick(() => { content.scrollTop = value ? 0 : directoryScroll })
   stopSyncPolling(); profileRequest += 1; refreshRequest += 1; batchRequest += 1
   selectedName.value = String(Array.isArray(value) ? value[0] || '' : value || '').trim()
   profile.value = null; works.value = []; worksTotal.value = 0; worksPage.value = 1; worksFilter.value = 'all'
@@ -263,12 +303,15 @@ onUnmounted(() => { disposed = true; clearTimeout(photoTimer); directoryRequest 
 </script>
 
 <template>
-  <PagePanel content-class="space-y-5">
+  <PagePanel ref="panel" content-class="space-y-5">
     <div v-if="photos.running || photos.done || photoError" class="flex flex-wrap items-center gap-3 rounded-lg bg-gray-800/40 p-3 text-xs text-gray-400">
-      <span>{{ photos.running ? '后台补全姓名与头像' : '姓名与头像补全结果' }} · {{ photos.done || 0 }}/{{ photos.total || 0 }} · 头像成功 {{ photos.ok || 0 }} · 头像未找到 {{ photos.failed || 0 }}</span>
+      <span v-if="photos.profiles">JavDB 资料补齐 · {{ photos.running ? '进行中' : '已结束' }} {{ photos.done }}/{{ photos.total }} · 成功 {{ photos.ok }}，失败 {{ photos.failed }}</span>
+      <span v-else>{{ photos.running ? '后台补全姓名与头像' : '姓名与头像补全结果' }} · {{ photos.done || 0 }}/{{ photos.total || 0 }} · 头像成功 {{ photos.ok || 0 }} · 头像未找到 {{ photos.failed || 0 }}</span>
       <span v-if="photos.updated_at">更新于 {{ new Date(photos.updated_at * 1000).toLocaleTimeString() }}</span>
-      <span v-if="photoError" class="text-amber-400">{{ photoError }}</span>
-      <button class="text-brand disabled:opacity-40" :disabled="photos.running || photoBusy" @click="fillPhotos(true)">重试当前姓名与头像补全</button>
+      <span v-if="photos.error" class="text-amber-400">{{ photos.error }}</span>
+      <span v-if="photos.profiles && photos.failed" class="text-amber-400">未补齐 {{ photos.results.filter(v => !v.ok).map(v => v.name).join('、') }}，请检查 JavDB 来源后重试</span>
+      <span v-if="photoError"  class="text-amber-400">{{ photoError }}</span>
+      <button v-if="!photos.profiles" class="text-brand disabled:opacity-40" :disabled="photos.running || photoBusy" @click="fillPhotos(true)">重试当前姓名与头像补全</button>
     </div>
     <template v-if="!selectedName">
       <div class="flex flex-wrap items-end justify-between gap-3">
@@ -277,6 +320,7 @@ onUnmounted(() => { disposed = true; clearTimeout(photoTimer); directoryRequest 
       </div>
       <form class="flex flex-wrap gap-2" @submit.prevent="searchDirectory">
         <input v-model="keyword" class="input min-w-40 flex-1" placeholder="输入部分姓名或别名即可搜索" aria-label="搜索演员姓名或别名" maxlength="200" />
+        <button type="button" class="btn-ghost" :disabled="!items.length || loading || photos.running || profileBatchBusy" @click="fillProfiles">补齐本页资料</button>
         <button class="btn-ghost" :disabled="loading">搜索目录</button><button type="button" class="btn-primary" :disabled="!keyword.trim() || loading" @click="openSearchProfile">查找并打开档案</button>
       </form>
       <p v-if="directoryError" class="text-xs text-red-400">{{ directoryError }}</p>
@@ -325,6 +369,10 @@ onUnmounted(() => { disposed = true; clearTimeout(photoTimer); directoryRequest 
       </MobileSection>
       <p v-if="sync.running || sync.error || syncPollError" class="text-xs text-amber-400">{{ sync.running ? '正在后台同步演员作品' : sync.error || syncPollError }}</p>
       <div class="mobile-stat-grid grid grid-cols-2 gap-3 sm:grid-cols-5"><button v-for="filter in workFilters" :key="filter.key" class="rounded-xl border p-3 text-left transition hover:bg-gray-800/50" :class="worksFilter === filter.key ? 'border-brand/50 bg-brand/5' : 'border-gray-800 bg-gray-900/40'" :aria-pressed="worksFilter === filter.key" @click="filterWorks(filter.key)"><p class="text-xs text-gray-500">{{ filter.label }}</p><p class="mt-2 text-xl font-medium tabular-nums text-gray-200">{{ filter.count }}</p></button></div>
+      <DetailPager v-if="directoryActor" :items="items" :current="directoryActor" field="name"
+        :page="directoryPage" :total="directoryTotal" :size="PAGE_SIZE" :busy="loading || profileLoading"
+        @select="openProfile($event.name)" @turn="turnActor" />
+      <ActorManagement v-if="profile" :key="actorName" :actor="actor" @changed="afterEdit" />
       <MobileSection title="演员批量订阅" class="sm:card">
         <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-sm font-medium text-gray-300">订阅该演员已收录的未入库影片</h2><button class="btn-primary !text-xs" :disabled="batchBusy || profileLoading || sync.running || syncSubmitting" @click="subscribeWorks">{{ batchBusy ? '正在添加影片订阅…' : '一键订阅未入库影片' }}</button></div>
         <p class="text-xs text-gray-500">仅处理当前已收录作品，新资料可先选择来源更新。已入库、下载中、已订阅或用户排除的影片会跳过；本次不直接推送下载。未来新作追更使用上方“订阅演员新作”。</p>

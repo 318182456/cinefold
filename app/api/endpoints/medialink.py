@@ -25,6 +25,7 @@ from app.services.medialink import (
     handle_media_deleted, register_scrape, torrent_batch,
 )
 from app.utils import get_true_code
+from app.services import washpolicy
 
 router = APIRouter(prefix="/medialinks", tags=["硬链接"])
 
@@ -1112,3 +1113,75 @@ def prune_records(current_user: str = Depends(get_current_user)):
     return ResponseEntity.ok(
         {"removed": stale}, message=f"已清理 {len(stale)} 条失效记录"
     )
+
+
+class TrashRequest(BaseModel):
+    link_path: str
+    preview_id: str = ""
+    dry_run: bool = True
+
+
+@router.get('/trash')
+def media_trash(current_user: str = Depends(get_current_user)):
+    from app.services import mediatrash
+    return ResponseEntity.ok(mediatrash.list_items())
+
+
+def _trash_result(action, *args, **kwargs):
+    try:
+        result = action(*args, **kwargs)
+    except (ValueError, OSError) as exc:
+        return ResponseEntity.fail(str(exc), code=400)
+    if not result['dry_run']:
+        _invalidate(result['source_path'], result['link_path'])
+        _drop_stats_cache()
+    return ResponseEntity.ok(result)
+
+
+@router.post('/trash')
+def trash_media(body: TrashRequest, current_user: str = Depends(get_current_user)):
+    from app.services import mediatrash
+    return _trash_result(mediatrash.move, body.link_path, body.dry_run, None if body.dry_run else body.preview_id)
+
+
+@router.post('/trash/{item_id}/restore')
+def restore_media(item_id: str, current_user: str = Depends(get_current_user)):
+    from app.services import mediatrash
+    return _trash_result(mediatrash.finish, item_id)
+
+
+@router.post('/trash/{item_id}/purge')
+def purge_media(item_id: str, current_user: str = Depends(get_current_user)):
+    from app.services import mediatrash
+    return _trash_result(mediatrash.finish, item_id, purge=True)
+
+
+class WashRequest(BaseModel):
+    code: str
+    token: str = ''
+
+
+@router.get('/wash-policy')
+def get_wash_policy(current_user: str = Depends(get_current_user)):
+    return ResponseEntity.ok(washpolicy.get_policy())
+
+
+@router.put('/wash-policy')
+def save_wash_policy(body: washpolicy.Policy, current_user: str = Depends(get_current_user)):
+    try:
+        return ResponseEntity.ok(washpolicy.save_policy(body))
+    except OSError as exc:
+        return ResponseEntity.fail(f'保存洗版策略失败 {exc}', code=400)
+
+
+@router.post('/wash')
+def wash_versions(body: WashRequest, current_user: str = Depends(get_current_user)):
+    from app.services import mediawash
+    try:
+        result = mediawash.run(body.code, body.token)
+    except (ValueError, OSError) as exc:
+        return ResponseEntity.fail(str(exc), code=400)
+    if body.token:
+        _invalidate(result['keep_path'], result['remove_path'])
+        _drop_stats_cache()
+    return ResponseEntity.ok(result)

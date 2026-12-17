@@ -29,12 +29,13 @@ class ActorRefreshRequest(BaseModel):
 class ActorPhotosRequest(BaseModel):
     names: list[str] = Field(min_length=1, max_length=24)
     force: bool = False
+    profiles: bool = False
 
 
 @router.post('/actors/photos')
 def actor_photos(body: ActorPhotosRequest, current_user: str = Depends(get_current_user)):
     from app.services.actorphotos import start
-    return ResponseEntity.ok(start(body.names, body.force))
+    return ResponseEntity.ok(start(body.names, body.force, profiles=True) if body.profiles else start(body.names, body.force))
 
 
 @router.get('/actors/photos/status')
@@ -136,3 +137,32 @@ def actor_codes(name: str, limit: int = 50, current_user: str = Depends(get_curr
         return ResponseEntity.ok({'items': profile(name, size=limit)['items']})
     except ValueError as exc:
         return ResponseEntity.fail(str(exc), code=400)
+
+
+class ActorManageRequest(BaseModel):
+    name: str = Field(max_length=128)
+    action: Literal['photos', 'edit', 'merge', 'emby']
+    aliases: list[str] | None = Field(default=None, max_length=40)
+    image: str = Field(default='', max_length=7_000_000)
+    unlock: bool = False
+    source: str = Field(default='', max_length=128)
+    token: str = Field(default='', max_length=64)
+
+
+@router.post('/actors/manage')
+def manage_actor(body: ActorManageRequest, current_user: str = Depends(get_current_user)):
+    from app.services import actormanagement as service
+    try:
+        if body.action == 'photos':
+            result = service.candidates(body.name)
+        elif body.action == 'edit':
+            result = service.edit(body.name, aliases=body.aliases, image=body.image, unlock=body.unlock)
+        elif body.action == 'merge':
+            result = service.merge(body.name, body.source, body.token)
+        else:
+            result = service.emby(body.name, body.token)
+        return ResponseEntity.ok(result)
+    except ValueError as exc:
+        return ResponseEntity.fail(str(exc), code=400)
+    except OSError:
+        return ResponseEntity.fail('演员文件读写失败，请检查媒体目录和权限并重新预览', code=409)

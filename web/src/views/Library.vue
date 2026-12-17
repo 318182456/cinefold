@@ -1,4 +1,5 @@
 <script setup>
+import DetailPager from '@/components/DetailPager.vue'
 import PagePanel from '@/components/PagePanel.vue'
 import MobileSection from '@/components/MobileSection.vue'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -30,7 +31,7 @@ async function embyAction(item, watch, action) {
   } catch (e) { toast.error(e.message) } finally { embyActing.value = false }
 }
 let request = 0
-async function load() {
+async function load(turn = 0) {
   const id = ++request; busy.value = true
   try {
     const choice = String(filters.value.collection_id || '')
@@ -39,7 +40,15 @@ async function load() {
       system_collection: choice.startsWith('system:') ? choice.slice(7) : undefined,
       release_year: filters.value.release_year || undefined,
       emby_collection_key: choice.startsWith('emby:') ? choice.slice(5) : undefined, page: page.value } })
-    if (id === request) { items.value = data.items; total.value = data.total }
+    if (id === request) {
+      items.value = data.items
+      total.value = data.total
+      if (turn && selected.value) {
+        const next = items.value.at(turn > 0 ? 0 : -1)
+        if (next) detail(next)
+        else selected.value = null
+      }
+    }
   }
   catch (e) { if (id === request) { items.value = []; total.value = 0 }; toast.error(e.message) } finally { if (id === request) busy.value = false }
 }
@@ -75,7 +84,9 @@ function search() {
   if (router.resolve({ query }).fullPath === route.fullPath) { if (page.value !== 1) page.value = 1; else load() }
   else router.replace({ query })
 }
-watch(page, load)
+const hasDraft = computed(() => selected.value &&
+  (selected.value.preference.notes || '') !== (items.value.find(row => row.code === selected.value.code)?.preference.notes || ''))
+watch(page, (next, old) => load(selected.value ? Math.sign(next - old) : 0))
 watch(() => route.query, (query) => {
   for (const key of ['keyword', 'actor', 'genre', 'publisher', 'collection_id', 'last_played_month', 'release_year']) {
     filters.value[key] = typeof query[key] === 'string' ? query[key] : ''
@@ -135,6 +146,8 @@ onMounted(() => perform(reloadCollections))
     <div class="flex items-center justify-center gap-4"><button class="btn-ghost" :disabled="page <= 1 || busy" @click="page--">上一页</button><span class="text-sm text-gray-500">{{ page }} / {{ Math.max(1, Math.ceil(total / 30)) }}</span><button class="btn-ghost" :disabled="page * 30 >= total || busy" @click="page++">下一页</button></div>
     <ModalDialog :open="!!selected" @update:open="v => { if (!v) selected = null }" :title="selected?.code || ''" size="2xl" scrollable>
       <div v-if="selected" class="space-y-5">
+        <DetailPager :items="items" :current="selected" field="code" :page="page" :size="30"
+          :total="total" :busy="busy || embyActing" :locked="!!hasDraft" @select="detail" @turn="page += $event" />
         <h2 class="font-medium">{{ selected.cn_title || selected.title }}</h2><p class="text-sm text-gray-400">{{ selected.release_date }} · {{ selected.publisher }} · {{ selected.duration }} 分钟</p>
         <p class="whitespace-pre-line text-sm text-gray-400">{{ selected.outline || '暂无简介' }}</p><p class="text-sm text-gray-500">演员：{{ selected.casts || '未知' }}</p><p class="text-sm text-gray-500">标签：{{ selected.genres || '未知' }}</p>
         <div class="flex flex-wrap gap-2"><button class="btn-ghost" @click="preference(selected, { favorite: !selected.preference.favorite })">{{ selected.preference.favorite ? '取消本地收藏' : '本地收藏' }}</button><button class="btn-ghost" @click="preference(selected, { watch_later: !selected.preference.watch_later })">{{ selected.preference.watch_later ? '取消想看' : '想看' }}</button><button class="btn-ghost" @click="preference(selected, { skipped: !selected.preference.skipped })">{{ selected.preference.skipped ? '恢复展示' : '跳过此片' }}</button><a v-if="selected.emby_url" class="btn-primary" :href="selected.emby_url" target="_blank" rel="noopener noreferrer">在 Emby 中打开 ↗</a></div>

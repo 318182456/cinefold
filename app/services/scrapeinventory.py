@@ -124,17 +124,20 @@ def repair_filename_codes() -> int:
             # DMM 的填充数字与视频编码后缀是明确的发行命名，其他非空番号不重猜。
             cid = bool(_DMM_FILENAME.search(row.name) or re.search(r'(?i)MKBD[-_]S\d|H(?:4610|0930)[-_]|HEYDOUGA[-_]|[A-Z]{2,7}00\d{3}|\d[-_]U[-_]C', row.name))
             date_version = bool(re.fullmatch(r'\d{6}_\d{2,4}', old_code)) and info.code.startswith(old_code + '-')
-            if (not row.detected_code or row.detected_code in wrong or cid or date_version or info.ignored) and row.detected_code != info.code:
+            # 已缓存的 PPV 短号、LTX 被截短等结果也要修复，但不覆盖用户手动指定的其他番号。
+            legacy = (info.code.startswith('HEYDOUGA-') and old_code.startswith('PPV-')
+                      or info.ltx and info.code.partition('-LTX')[0] == old_code)
+            if (not row.detected_code or row.detected_code in wrong or cid or date_version or legacy or info.ignored) and row.detected_code != info.code:
                 row.detected_code, row.part = info.code, info.part
                 changed = True
             if row.detected_code == info.code and row.part != info.part:
                 row.part = info.part
                 changed = True
-            if attempt and (attempt.code in wrong or (cid or date_version) and attempt.code == old_code) and attempt.code != info.code:
+            if attempt and (attempt.code in wrong or (cid or date_version or legacy) and attempt.code == old_code) and attempt.code != info.code:
                 attempt.code = info.code
                 attempt.status, attempt.error, attempt.job_id = 'pending', '', ''
                 changed = True
-            if changed and not info.ignored:
+            if changed and not info.ignored and row.artifact_status != 'trashed':
                 row.artifact_status = 'incomplete' if row.links else 'pending'
             # 旧版本已经修正 attempt.code，却留下了旧域名番号对应的失败信息。
             # 仅清理明确指向域名误识别的错误，当前正确番号的真实失败继续保留。
@@ -199,6 +202,8 @@ def _run_active(paths, *, incremental=False):
             for source, target in decision_links(session):
                 if target not in links[key(source)]:
                     links[key(source)].append(target)
+            from app.database.models.medialink import MediaTrash
+            trash_keys = set(session.scalars(select(MediaTrash.source_key)))
             overrides = {a.source_key: a.code for a in session.scalars(select(ScrapeAttempt)) if a.code}
         for raw in paths:
             started = datetime.now()
@@ -243,7 +248,8 @@ def _run_active(paths, *, incremental=False):
                             fingerprint = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
                             target_links = links.get(source_key, [])
                             old = previous.get(source_key)
-                            if (old and old.get('fingerprint') == fingerprint and old['links'] == target_links
+                            if (old and source_key not in trash_keys and old['artifact_status'] != 'trashed'
+                                    and old.get('fingerprint') == fingerprint and old['links'] == target_links
                                     and (not overrides.get(source_key) or overrides[source_key] == old['detected_code'])):
                                 detected_code, part, status = old['detected_code'], old['part'], old['artifact_status']
                             else:
@@ -258,6 +264,10 @@ def _run_active(paths, *, incremental=False):
                                     if status == 'complete':
                                         from app.services.duplicatepolicy import disposition
                                         status = disposition(path, target_links)
+                            if source_key in trash_keys:
+                                from app.services.mediatrash import blocks_auto_import
+                                if blocks_auto_import(path):
+                                    status = 'trashed'
                             batch.append({'source_key': source_key, 'path': str(path), 'name': name,
                                 'detected_code': detected_code, 'part': part, 'size': stat.st_size, 'mtime': stat.st_mtime, 'fingerprint': fingerprint,
                                 'artifact_status': status, 'links': target_links, 'indexed_at': started})

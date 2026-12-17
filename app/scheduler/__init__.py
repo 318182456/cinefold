@@ -23,7 +23,9 @@ def run_codes_task() -> int:
     """订阅下载任务。"""
     from app import services
     logger.info("[任务] 开始执行订阅下载")
-    return services.run_sub_task()
+    from app.services import ptupgrade
+    ordinary = services.run_sub_task()
+    return ordinary + ptupgrade.run()
 
 
 def run_actors() -> int:

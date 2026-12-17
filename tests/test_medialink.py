@@ -2048,3 +2048,154 @@ def test_emby_missing_parent_keeps_source_when_storage_cannot_be_confirmed(callb
     with session_scope() as session:
         assert session.get(MediaLink, str(link)) is not None
         assert session.get(History, torrent_hash) is not None
+
+
+@pytest.fixture
+def trash_media(linked):
+    from datetime import datetime
+    from app.database.models import ScrapeSourceVideo
+    from app.database.models.medialink import MediaTrash
+    from app.services.scrapeinventory import key
+    source, link = linked
+    medialink.register_scrape('ABS-001', str(source), str(link))
+    with session_scope() as session:
+        session.add(ScrapeSourceVideo(source_key=key(source), name=source.name, path=str(source),
+                                     links=[str(link)], artifact_status='complete', indexed_at=datetime.now()))
+    yield source, link
+    with session_scope() as session:
+        session.query(MediaTrash).filter_by(source_key=key(source)).delete()
+        session.query(ScrapeSourceVideo).filter_by(source_key=key(source)).delete()
+
+
+def test_trash_preview_restore_and_conflict(trash_media):
+    from app.services import mediatrash as trash
+    from app.database.models import ScrapeSourceVideo
+    from app.services.scrapeinventory import key
+    source, link = trash_media
+    nfo = link.with_suffix('.nfo')
+    nfo.write_text('original')
+    other = link.with_name('other.mkv')
+    other.write_bytes(b'other')
+    poster = link.with_name('poster.jpg')
+    poster.write_bytes(b'poster')
+    assert trash.move(str(link))['sidecars'] == [str(nfo)]
+    assert link.is_file() and not trash.blocks_auto_import(source)
+    item = trash.move(str(link), False)
+    assert poster.exists() and other.exists() and not nfo.exists() and not link.exists()
+    assert trash.blocks_auto_import(source) and Path(item['trash_path']).samefile(source)
+    with session_scope() as session:
+        assert session.get(ScrapeSourceVideo, key(source)).artifact_status == 'trashed'
+    assert medialink.handle_emby_deleted(str(link))['ignored']
+    nfo.write_text('changed')
+    with pytest.raises(ValueError):
+        trash.finish(item['id'])
+    assert not link.exists() and nfo.read_text() == 'changed'
+    nfo.unlink()
+    trash.finish(item['id'])
+    assert link.samefile(source) and nfo.read_text() == 'original'
+    assert not trash.blocks_auto_import(source) and trash.list_items()['total'] == 0
+    with session_scope() as session:
+        assert session.get(MediaLink, str(link)).source_path == str(source)
+        assert session.get(ScrapeSourceVideo, key(source)).links == [str(link)]
+
+
+def test_trash_purge_keeps_source_and_allows_replacement(trash_media):
+    from app.services import mediatrash as trash
+    source, link = trash_media
+    item = trash.move(str(link), False)
+    trash.finish(item['id'], purge=True)
+    assert not Path(item['trash_path']).exists()
+    assert source.is_file() and trash.blocks_auto_import(source)
+    source.rename(source.with_suffix('.old'))
+    source.write_bytes(b'other')
+    assert not trash.blocks_auto_import(source)
+
+
+def test_trash_interrupted_move_is_recoverable(trash_media, monkeypatch):
+    from app.services import mediatrash as trash
+    source, link = trash_media
+    link.with_suffix('.srt').write_text('subtitle')
+    with monkeypatch.context() as patch:
+        original = trash._transfer
+        def interrupt(src, dst, stamp):
+            if src == link:
+                return original(src, dst, stamp)
+            raise OSError('disk')
+        patch.setattr(trash, '_transfer', interrupt)
+        with pytest.raises(ValueError, match='回收中断'):
+            trash.move(str(link), False)
+    from app.database.models import DeletionRecord
+    with session_scope() as session:
+        audit = session.query(DeletionRecord).filter_by(action='trash', link_path=str(link)).one()
+        assert audit.status == 'partial'
+    item, = trash.list_items()['items']
+    assert item['status'] == 'moving' and not link.exists()
+    trash.finish(item['id'])
+    assert link.samefile(source) and link.with_suffix('.srt').read_text() == 'subtitle'
+
+
+def test_trash_rejects_watched_root(trash_media, monkeypatch):
+    from app.services import mediatrash as trash
+    source, link = trash_media
+    monkeypatch.setattr(get_settings(), 'scrape_source_dirs', str(source.parent.parent))
+    with pytest.raises(ValueError, match='重叠'):
+        trash.move(str(link), False)
+    assert link.samefile(source)
+
+
+@pytest.mark.parametrize('retained', [False, True])
+def test_delete_updates_inventory_and_protects_retained_source(trash_media, retained):
+    from app.services import mediatrash as trash
+    from app.database.models import ScrapeSourceVideo
+    from app.services.scrapeinventory import key
+    source, link = trash_media
+    if retained:
+        os.link(source, source.with_suffix('.old'))
+    medialink.handle_media_deleted(str(link))
+    assert source.exists() == retained and not link.exists()
+    assert trash.blocks_auto_import(source) == retained
+    with session_scope() as session:
+        video = session.get(ScrapeSourceVideo, key(source))
+        if retained:
+            assert video.artifact_status == 'trashed' and not video.links
+        else:
+            assert video is None
+
+
+def test_trash_api_requires_explicit_move_and_rechecks_identity(trash_media, configure):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.endpoints import get_current_user
+    from app.api.endpoints.medialink import router
+    source, link = trash_media
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: 'tester'
+    client = TestClient(app)
+    url = '/medialinks/trash'
+    body = {'link_path': str(link)}
+    preview = client.post(url, json=body).json()['data']
+    assert preview['dry_run'] and link.exists()
+    body['preview_id'] = preview['id']
+    body['dry_run'] = False
+    configure(medialink_delete_enabled=False)
+    assert client.post(url, json=body).json()['code'] == 400 and link.exists()
+    configure(medialink_delete_enabled=True)
+    extra = link.with_suffix('.srt')
+    extra.write_text('added')
+    assert client.post(url, json=body).json()['code'] == 400 and link.exists()
+    extra.unlink()
+    item = client.post(url, json=body).json()['data']
+    assert item['trash_path'] == preview['trash_path']
+    assert client.get(url).json()['data']['items'] == [item]
+    saved = Path(item['trash_path'])
+    backup = saved.with_suffix('.bak')
+    saved.rename(backup)
+    saved.write_bytes(b'replaced')
+    for action in ('purge', 'restore'):
+        assert client.post(f"{url}/{item['id']}/{action}").json()['code'] == 400
+    assert source.samefile(backup) and saved.read_bytes() == b'replaced'
+    saved.unlink()
+    backup.rename(saved)
+    assert client.post(f"{url}/{item['id']}/restore").json()['code'] == 200
+    assert link.samefile(source)

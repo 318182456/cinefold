@@ -20,6 +20,7 @@ from loguru import logger
 from pyquery import PyQuery
 
 from app.modules.ladysite.base import CodeInfo, SiteClient, join_list, parse_star
+from app.modules.ladysite.identity import matches_cid, same_code
 from app.utils import get_true_code
 
 HOST = "https://www.dmm.co.jp"
@@ -41,7 +42,7 @@ FIELD_MAP = {
 }
 
 # 「品番：ssis00001」——用于校验抓到的是不是目标作品
-CID_RE = re.compile(r"cid=([a-z0-9_]+)", re.I)
+CID_RE = re.compile(r"[/&?]cid=([a-z0-9_]+)(?=[/?&#]|$)", re.I)
 
 # 评分形如「★4.52」或「評価： 4.52点」
 STAR_RE = re.compile(r"([0-9]\.[0-9]+)")
@@ -141,7 +142,7 @@ def html_to_detail_url(html: str, code: str = "") -> str:
         # 精确命中优先；带 h_ 之类前缀的同作品作为兜底
         if cid == target:
             return href
-        if not fallback and target and target in cid:
+        if not fallback and matches_cid(cid, get_true_code(code)):
             fallback = href
     return fallback
 
@@ -162,6 +163,10 @@ def html_to_code(html: str, code: str = "") -> CodeInfo | None:
         if len(cells) < 2:
             continue
         label = (PyQuery(cells[0]).text() or "").strip().rstrip("：:")
+        if label in ("品番", "商品番号"):
+            value = (PyQuery(cells[1]).text() or "").strip()
+            if not same_code(value, info.code) and not matches_cid(value, info.code):
+                return None
         field = FIELD_MAP.get(label)
         if not field:
             continue

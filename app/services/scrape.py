@@ -105,6 +105,7 @@ class ScrapeResult:
     skipped: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     sources: list[dict] = field(default_factory=list)
+    preview_token: str = ""
     error: str = ""
 
     @property
@@ -598,7 +599,7 @@ def scrape_group(
         destination = existing_targets.get(str(item.path))
         if destination and ' - version-' in destination.stem:
             reason = actions.get(str(item.path), {}).get('reason') or '同番号存在不同内容，自动另存版本'
-            result.warnings.append(f'{reason}，已有影片保留: {destination.name}')
+            result.warnings.append(f'{reason}，新版本位置 {destination.name}')
     if playable and all(actions.get(str(item.path), {}).get('action') == 'keep' for item in playable):
         from app.services import duplicatepolicy, scrapeinventory
         for item in playable:
@@ -632,6 +633,15 @@ def scrape_group(
     else:
         meta = (load_group_meta(code, playable, fetch=fetch_meta, refresh=True)
                 if refresh_metadata else load_group_meta(code, playable, fetch=fetch_meta))
+    if not force and len(playable) == 1:
+        previous = actions.get(str(playable[0].path), {}).get('previous')
+        if previous:
+            from app.modules.scrape import local
+            old_nfo = Path(previous).with_suffix('.nfo')
+            if not old_nfo.is_symlink():
+                for key, value in local.read(old_nfo, code).items():
+                    if key not in ('code', 'duration') and value and not meta.get(key):
+                        meta[key] = value
     if preserved_meta and not force:
         meta = {**{k: v for k, v in preserved_meta.items() if v}, **meta,
                 **{k: v for k, v in preserved_meta.items() if k.startswith('_local_') and v}}
@@ -736,6 +746,10 @@ def _commit_group(code, playable, meta, settings, overwrite, target_dir,
                   existing_targets, image_set, stills_missing, result):
     """重新核对重复项后提交文件，避免并发抓取期间的库内变化。"""
     from app.services.medialink import checking_emby_delete
+    from app.services.mediatrash import blocks_auto_import
+    if any(blocks_auto_import(item.path) for item in playable):
+        result.error = '播放文件已移入回收站或已清空，停止建链'
+        return result, False
     if any(checking_emby_delete(item.path) for item in playable):
         result.error = 'Emby 正在复核删除状态，暂缓建立播放链接'
         return result, False
@@ -843,6 +857,20 @@ def _commit_group(code, playable, meta, settings, overwrite, target_dir,
         except Exception:
             logger.exception(f"[{code}] 入库登记失败")
             failures.append("硬链接关联或入库状态登记失败，请重试；源文件与产物保留")
+    if (not failures and registered_new and len(playable) == 1
+            and getattr(existing_targets, 'actions', {}).get(str(playable[0].path), {}).get('action') == 'upgrade'):
+        # 新版元数据、播放链接和关联已成功提交，再尝试回收旧版本。
+        try:
+            from app.services import mediawash
+            plan = mediawash.run(code)
+            if plan['token'] and plan['keep_path'] == str(result.links[0]):
+                mediawash.run(code, plan['token'])
+                result.warnings.append('已洗版，旧播放链接已移入回收站，下载源和种子保留')
+            else:
+                result.warnings.append('版本状态已变化，已保留两版，请在媒体库重新试算')
+        except Exception as exc:
+            logger.warning(f'[{code}] 新版已登记，旧版回收未完成 {exc}')
+            result.warnings.append(f'新版已登记，旧版回收未完成，请核对媒体库与回收站。{exc}')
     if failures:
         result.error = "；".join(failures)
     if result.links:
@@ -905,7 +933,11 @@ def _extra_genres(info: MediaFileInfo) -> list[str]:
     out: list[str] = []
     if info.subbed:
         out.append("中文字幕")
-    if info.uncensored:
+    if info.ltx:
+        out.append("无码 LTX")
+    elif info.leaked:
+        out.append("流出")
+    elif info.uncensored:
         out.append("无码破解")
     if info.part > 0:
         out.append("分集")

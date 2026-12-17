@@ -113,6 +113,15 @@ def search_codes(keyword: str, current_user: str = Depends(get_current_user)):
         return ResponseEntity.ok({"items": [], "source": "local"})
 
 
+@router.get("/torrents/upgrade-preview")
+def preview_upgrade(code: str, current_user: str = Depends(get_current_user)):
+    from app.services.ptupgrade import preview
+    try:
+        return ResponseEntity.ok(preview(code))
+    except ValueError as exc:
+        return ResponseEntity.fail(str(exc), code=400)
+
+
 @router.get("/torrents")
 def search_torrents(
     code: str, refresh: bool = False, current_user: str = Depends(get_current_user)

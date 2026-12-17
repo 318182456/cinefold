@@ -453,13 +453,14 @@ def _write_nfo(code: str, block: str) -> bool:
                         tagline = ElementTree.SubElement(root, "tagline")
                     tagline.text = _tagline(block)
 
-                tree.write(path, encoding="utf-8", xml_declaration=True)
+                from app.modules.scrape.nfo import atomic_write
+                atomic_write(path, ElementTree.tostring(root, encoding="utf-8", xml_declaration=True))
                 written += 1
         except ElementTree.ParseError as exc:
             # 刮削工具写坏过的 NFO 不少见。解析不了就别碰，
             # 硬写会把整份文件毁掉
             logger.warning(f"[影评] {code} 的 NFO 解析失败，未改动: {path} ({exc})")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             logger.warning(f"[影评] {code} 写 NFO 失败: {path} ({exc})")
 
     return written > 0

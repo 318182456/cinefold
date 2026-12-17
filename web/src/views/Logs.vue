@@ -4,7 +4,7 @@ const { setTimeout, clearTimeout, setInterval, clearInterval } = useVisibleTimer
 import MobileSection from '@/components/MobileSection.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { getLogFiles, getLogs } from '@/api'
+import http, { getLogFiles, getLogs } from '@/api'
 import { useToast } from '@/composables/useToast'
 import EmptyState from '@/components/EmptyState.vue'
 
@@ -60,6 +60,22 @@ async function load() {
   }
 }
 
+const exporting = ref(false)
+async function exportLogs() {
+  exporting.value = true
+  try {
+    const { text } = await http.get('/logs/diagnostics', { params: {
+      keyword: keyword.value.trim(), filename: filename.value, level: level.value,
+    } })
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'cinefold-diagnostics.txt'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (e) { toast.error(e.message) } finally { exporting.value = false }
+}
+
 async function refresh() {
   try {
     const data = await getLogFiles()
@@ -100,6 +116,8 @@ onUnmounted(() => { disposed = true; revision++; controller?.abort(); clearTimeo
       <button class="btn-ghost px-3 py-1.5 text-xs" :disabled="loading" @click="refresh">
         刷新
       </button>
+      <button class="btn-ghost px-3 py-1.5 text-xs" :disabled="exporting" @click="exportLogs"
+        title="按筛选条件导出最近 5000 行的时间、级别、模块、代码行和事件分类，省略原文">{{ exporting ? '正在导出…' : '导出脱敏诊断日志' }}</button>
       <label class="flex items-center gap-1.5 text-xs text-gray-400">
         <input v-model="autoRefresh" type="checkbox" :disabled="!!filename" class="accent-emerald-500" />
         自动刷新

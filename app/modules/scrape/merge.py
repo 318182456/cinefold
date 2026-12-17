@@ -111,10 +111,9 @@ def clean_detail(detail: dict, code: str = "") -> dict:
     if not isinstance(detail, dict):
         return {}
     if code and detail.get("code"):
-        from app.utils import get_true_code
-        actual = get_true_code(str(detail["code"])) or str(detail["code"]).upper()
-        expected = get_true_code(code) or code.upper()
-        if (base_code(actual) or actual) != (base_code(expected) or expected):
+        from app.modules.ladysite.identity import same_code
+        actual = str(detail["code"])
+        if not same_code(actual, code):
             logger.warning(f"[{code}] 丢弃番号不符的刮削结果: {actual}")
             return {}
     result = {k: v for k, v in detail.items() if k in METADATA_FIELDS and v not in (None, "", [])}
@@ -255,7 +254,7 @@ def base_code(code: str) -> str:
     from app.utils import _CODE_SUFFIX
 
     upper = (code or "").upper()
-    for suffix in ("-UCH", "-UC", "-CH", "-C", "-U"):
+    for suffix in ("-LTX-CH", "-LTX-C", "-LTX", "-UCH", "-UC", "-CH", "-C", "-U"):
         if upper.endswith(suffix):
             stripped = upper[: -len(suffix)]
             # 剥完还得像个番号，别把 T-28 剥成 T-

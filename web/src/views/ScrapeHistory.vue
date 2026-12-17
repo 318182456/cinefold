@@ -12,6 +12,7 @@ const data = ref({ items: [], total: 0 }), page = ref(1), loading = ref(false), 
 const results = reactive({})
 const busy = ref(false), deleting = ref(null)
 let timer, disposed = false, revision = 0
+const operations = { incremental: '增量重跑', translate: '重翻标题', nfo: '重建 NFO', watermark: '重绘水印', reorganize: '离线重整理' }
 const phases = { completed: '已完成', partial: '部分失败', interrupted: '已中断', failed: '任务失败', cancelled: '已停止', running: '刮削中', checking: '检查中', quarantine: '备份中', backup: '备份中', clearing: '清理中', rebuilding: '刮削中' }
 const kinds = { rebuild: '全部重新刮削', manual: '手动批量刮削', automatic: '自动刮削' }
 const date = value => value ? new Date(value * 1000).toLocaleString() : '—'
@@ -104,7 +105,7 @@ onUnmounted(() => { disposed = true; revision++; clearTimeout(timer) })
     <p v-if="!data.items.length" class="card text-sm text-gray-500">{{ loading ? '正在读取记录…' : '暂无刮削记录' }}</p>
     <article v-for="row in data.items" :key="row.job_id" class="card space-y-3">
       <div class="flex flex-wrap justify-between gap-3">
-        <div><p class="text-sm font-medium text-gray-200">{{ kinds[row.kind] || row.kind }} <span class="ml-2 text-xs" :class="row.running ? 'text-brand' : row.failed ? 'text-amber-400' : 'text-gray-400'">{{ phases[row.phase] || row.phase }}</span></p><p class="mt-1 text-xs text-gray-500">{{ date(row.started_at) }} · {{ row.job_id.slice(0, 8) }} <span v-if="row.parent_id">· 续接 {{ row.parent_id.slice(0, 8) }}</span></p></div>
+        <div><p class="text-sm font-medium text-gray-200">{{ operations[row.action] || kinds[row.kind] || row.kind }} <span class="ml-2 text-xs" :class="row.running ? 'text-brand' : row.failed ? 'text-amber-400' : 'text-gray-400'">{{ phases[row.phase] || row.phase }}</span></p><p class="mt-1 text-xs text-gray-500">{{ date(row.started_at) }} · {{ row.job_id.slice(0, 8) }} <span v-if="row.parent_id">· 续接 {{ row.parent_id.slice(0, 8) }}</span></p></div>
         <div class="flex flex-wrap items-center gap-2 text-xs">
           <button v-if="row.can_resume" class="btn-primary !text-xs" :disabled="busy || data.running" @click="resume(row, 'unfinished')">继续未完成</button>
           <button v-if="row.can_retry_failed" class="btn-ghost !text-xs" :disabled="busy || data.running" @click="resume(row, 'failed')">重试失败</button>

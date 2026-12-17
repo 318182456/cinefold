@@ -184,6 +184,9 @@ def parse_translation(raw: str) -> tuple[str, str]:
     if not raw:
         return "", "no-json"
 
+    raw = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", raw, flags=re.I | re.S)
+    if re.search(r"</?think\b", raw, re.I):
+        return "", "thinking"
     text = _FENCE_RE.sub("", raw).strip()
     decoder = json.JSONDecoder()
     for m in re.finditer(r"\{", text):
@@ -203,6 +206,10 @@ def parse_translation(raw: str) -> tuple[str, str]:
             return "", "multiline"
         return zh.strip(), ""
     return "", "no-json"
+
+
+class _IncompleteTranslation(Exception):
+    """仅对可恢复的输出缺陷重试，拒绝、限流和连接错误沿用原处理。"""
 
 
 class TranslateUnavailable(Exception):
@@ -233,6 +240,14 @@ class TranslateAI:
         if not self.enabled or not text:
             return ""
 
+        for attempt in range(2):
+            try:
+                return self._request(text)
+            except _IncompleteTranslation:
+                logger.warning("AI 译文不完整，" + ("保留原文" if attempt else "重试一次"))
+        return ""
+
+    def _request(self, text: str) -> str:
         endpoint = self.url
         if not endpoint.endswith("/chat/completions"):
             endpoint = f"{endpoint}/chat/completions"
@@ -263,12 +278,11 @@ class TranslateAI:
                 choices = body.get("choices") or []
 
             if not choices:
-                return ""
+                raise _IncompleteTranslation
 
             choice = choices[0] or {}
             if choice.get('finish_reason') in ('length', 'max_tokens'):
-                logger.warning('AI 翻译结果被截断，保留原文等待补翻译')
-                return ''
+                raise _IncompleteTranslation
             message = choice.get("message") or {}
 
             # 有的网关把拒绝放在结构化字段里，内容那栏是空的
@@ -296,6 +310,10 @@ class TranslateAI:
             # 契约：只认 {"zh": "..."}。解析不出就不是译文，不猜 ——
             # 见文件顶部那段说明
             zh, reason = parse_translation(result)
+            if (not result or reason in ("thinking", "no-zh") or
+                    (reason == "no-json" and result.startswith("{")) or
+                    (zh and zh.strip() == text.strip() and re.search(r"[\u3040-\u30ff]", text))):
+                raise _IncompleteTranslation
             if not zh:
                 if reason == "error":
                     logger.warning(f"AI 翻译明确拒绝: {result[:80]}")
@@ -311,6 +329,8 @@ class TranslateAI:
                 logger.warning(f"AI 翻译在 zh 字段里返回了拒绝话术，已丢弃: {zh[:80]}")
                 return ""
             return zh
+        except _IncompleteTranslation:
+            raise
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             # 5xx 与 429 是服务侧的问题，重试同样的请求没有意义；

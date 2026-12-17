@@ -20,6 +20,10 @@ POLICIES = {'versions', 'overwrite', 'highest_quality', 'keep_existing'}
 
 
 def policy():
+    from app.services import washpolicy
+    settings = washpolicy.get_policy()
+    if settings['enabled']:
+        return 'wash-' + washpolicy.digest(settings)[:24]
     value = getattr(get_settings(), 'scrape_duplicate_policy', 'versions')
     return value if value in POLICIES else 'versions'
 
@@ -87,14 +91,17 @@ def _probe(raw, stamp):
             bitrate = stamp[2] * 8 / duration
         if not width or not height or not duration or tuple(signature(raw)) != stamp:
             return None
-        return width * height, bitrate, duration
+        return width * height, bitrate, duration, height
     except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
         return None
 
 
-def quality(path):
+def quality(path, *, by_height=False):
     try:
-        return _probe(str(path), tuple(signature(path)))
+        value = _probe(str(path), tuple(signature(path)))
+        if value:
+            pixels, bitrate, duration, height = value
+            return (height if by_height else pixels), bitrate, duration
     except OSError:
         return None
 

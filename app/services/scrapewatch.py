@@ -27,6 +27,21 @@ _OBSERVED: dict[str, tuple[int, int, float]] = {}
 _RETRY: dict[str, float] = {}
 
 
+def completed_links(code, items):
+    paths = [i.path for i in items if not i.trailer and not i.ignored]
+    ready = []
+    with session_scope() as session:
+        registered = list(session.execute(select(MediaLink.source_path, MediaLink.link_path).where(
+            MediaLink.source_path.in_([str(p) for p in paths]), MediaLink.code == code)))
+    for path in paths:
+        target = next((link for source, link in registered if source == str(path)
+                       and _complete(path, code, [link], get_settings().scrape_require_images)), None)
+        if not target:
+            return []
+        ready.append(Path(target))
+    return ready
+
+
 def _complete(source: Path, code: str, links: list[str], require_images: bool = True) -> bool:
     for raw in links:
         target = Path(raw)
@@ -150,7 +165,11 @@ def _scan(settings) -> int:
     entries = []
     from app.services.sourceidentity import SourceIdentityResolver
     identity_resolver = SourceIdentityResolver()
+    from app.services.mediatrash import blocked_sources
+    blocked = blocked_sources(candidates)
     for path in candidates:
+        if str(path) in blocked:
+            continue
         code = overrides.get(key(path)) or scrape.inspect_source(path, identity_resolver=identity_resolver).code
         if code:
             entries.append({'path': str(path), 'code': code})

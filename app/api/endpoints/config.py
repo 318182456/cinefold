@@ -178,6 +178,17 @@ def get_logs(
         return ResponseEntity.fail('日志文件暂时不可读取', code=503)
 
 
+@router.get('/logs/diagnostics')
+def export_diagnostics(keyword: str = '', filename: str = '', level: str = '',
+                       current_user: str = Depends(get_current_user)):
+    from app.utils.log import diagnostic_report
+    try:
+        rows = read_logs(5000, keyword, filename, level)
+    except (ValueError, OSError):
+        return ResponseEntity.fail('日志文件或筛选条件无效，请刷新后重试', code=400)
+    return ResponseEntity.ok({'text': diagnostic_report(rows, VERSION)})
+
+
 @router.get('/logs/files')
 def log_files(current_user: str = Depends(get_current_user)):
     return ResponseEntity.ok({'files': list_log_files()})

@@ -274,7 +274,8 @@ def rows_for(code):
     core = base_code(code) or code
     from app.modules.scrape.merge import product_alias
     cores = [core] + ([product_alias(core)] if product_alias(core) else [])
-    variants = [value + suffix for value in cores for suffix in ('', '-C', '-CH', '-U', '-UC', '-UCH')]
+    variants = [value + suffix for value in cores
+                for suffix in ('', '-C', '-CH', '-U', '-UC', '-UCH', '-LTX', '-LTX-C', '-LTX-CH')]
     with session_scope() as session:
         return list(session.scalars(select(MediaLink).where(MediaLink.code.in_(variants))
                                    .order_by(MediaLink.create_time, MediaLink.link_path)))
@@ -336,12 +337,21 @@ def check_existing(code, items, provided=None):
         elif candidates or versions:
             # Different encodes/edits are not interchangeable. Retain both,
             # using a deterministic source label rather than a destructive merge.
-            choice = duplicatepolicy.policy() if candidates else 'versions'
-            action, selected, reason = duplicatepolicy.prefer(info.path, candidates or versions, choice)
+            from app.services import washpolicy
+            policy = washpolicy.get_policy()
+            if policy['enabled']:
+                from app.services.mediawash import incoming
+                choice = 'wash-' + washpolicy.digest(policy)[:24]
+                action, selected, reason = incoming(code, info, candidates + versions, rows, policy)
+            else:
+                choice = duplicatepolicy.policy() if candidates else 'versions'
+                action, selected, reason = duplicatepolicy.prefer(info.path, candidates or versions, choice)
             existing = _library_file(selected)
             targets.actions[str(info.path)] = {'action':action, 'reason':reason, 'remember':True,
                                               'signature':_signature(existing), 'policy':choice}
-            if action == 'variant':
+            if action == 'upgrade':
+                targets.actions[str(info.path)]['previous'] = str(existing)
+            if action in ('variant', 'upgrade'):
                 label = hashlib.sha256(str(info.path).encode()).hexdigest()[:10]
                 stem = info.code + (f'-CD{info.part}' if info.part else '')
                 targets[str(info.path)] = existing.with_name(f'{stem} - version-{label}{info.path.suffix}')

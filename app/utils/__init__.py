@@ -35,7 +35,8 @@ CODE_PATTERN = re.compile(
     r"|(?:(?:H4610|H0930|C0930)[-_ ][A-Za-z]{1,8}\d{2,6})"
     r"|(?:MKBD[-_ ]S\d{2,5})"
     r"|(?:FC2[-_ ]?PPV[-_ ]?\d{6,8})"
-    r"|(?:FC2[-_ ]?\d{6,8})"
+    r"|(?:FC2[-_ ]?\d{6,8}|FC[013-9]\d{6})"
+    r"|(?:(?:4017|4030)[-_](?:PPV[-_]?)?\d{2,6})"
     # 日期型（032416_267，无码站的 MMDDYY_序号）。放在字母那几支之前，
     # 否则 Carib-032416_267 会先被前缀那支匹配成 CARIB-032416。
     #
@@ -102,7 +103,7 @@ def normalize_serial_text(text: str) -> str:
                   lambda m: f'{m[1]}-{int(m[2]):03d}', text)
     text = re.sub(r'(?<=\d)[-_]U[-_]C(?:H)?(?![A-Za-z0-9])', '-UC', text, flags=re.IGNORECASE)
     text = _FILE_CODE_LETTER.sub(r'\1', text)
-    text = re.sub(r'(?<=\d)[-_]?uncensored(?:[-_](C|CH))?(?![A-Za-z0-9])',
+    text = re.sub(r'(?<=\d)[-_]?uncensored(?![-_ ]+leak(?:ed)?(?![A-Za-z0-9]))(?:[-_](C|CH))?(?![A-Za-z0-9])',
                   lambda m: '-UCH' if m[1] else '-U', text, flags=re.IGNORECASE)
     text = re.sub(r'(?<=\d)(UCH|UC|CH|C|U)(?![A-Za-z0-9])', r'-\1', text, flags=re.IGNORECASE)
     return text
@@ -118,9 +119,9 @@ def is_code(text: str) -> bool:
     # 日期型（032416_267 / 032416267）整个是纯数字，下面那个模式要求字母，
     # 认不出它。前 6 位要像 MMDDYY，否则任意 9 位数字都会被当成番号
     date_match = _DATE_CODE.match(candidate) or _DATE_CODE_PLAIN.match(candidate)
-    if date_match and _is_mmddyy(date_match.group(1)):
+    if date_match and _valid_date_code(date_match):
         return True
-    return bool(re.fullmatch(r"(?:FC2-PPV-\d{6,8})|(?:[0-9]{0,4}[A-Z]{2,6}-?\d{2,5})", candidate))
+    return bool(CODE_PATTERN.fullmatch(candidate) and get_true_code(candidate))
 
 
 def find_serial_number(text: str) -> str:
@@ -181,7 +182,7 @@ _CODE_HEAD = re.compile(r"^([0-9]{0,4}[A-Z]{2,6})-?(\d{2,5})(?![A-Za-z0-9])")
 _FC2_HEAD = re.compile(r"^FC2-?(?:PPV-?)?(\d+)")
 # 番号自带的后缀，要保留 —— 中文字幕(C/CH)、无码(U/UC)是番号的一部分，
 # 同一部片子的不同版本靠它区分。画质、日期、分集号不在此列，一律切掉
-_CODE_SUFFIX = re.compile(r"^-(?:C|CH|U|UC|UCH)(?![A-Za-z0-9])")
+_CODE_SUFFIX = re.compile(r"^-(?:LTX(?:-CH?)?|CH?|UCH?|U)(?![A-Za-z0-9])")
 
 # 日期型番号：Caribbeancom / 一本道 / 10musume 等无码站用 MMDDYY_序号，
 # 例 032416_267。整个番号纯数字，没有字母。
@@ -215,6 +216,14 @@ def _is_mmddyy(part: str) -> bool:
     return "01" <= month <= "12" and "01" <= day <= "31"
 
 
+def _valid_date_code(match: re.Match) -> bool:
+    # 130809_689 一类 DDMMYY 片号仅在有分隔符时接受，避免将流水号解释为日期。
+    day, month = match[1][:2], match[1][2:4]
+    return _is_mmddyy(match[1]) or (
+        match.re is not _DATE_CODE_PLAIN and "13" <= day <= "31" and "01" <= month <= "12"
+    )
+
+
 def _with_suffix(core: str, rest: str) -> str:
     """把番号本体与紧随其后的合法后缀拼回去。rest 是本体之后的剩余部分。"""
     match = _CODE_SUFFIX.match(rest)
@@ -238,14 +247,20 @@ def get_true_code(code: str) -> str:
     # 而这类番号的下划线是官方写法的一部分，换掉就查不到了。
     # 同理也不能落到「必须含字母」那道检查上 —— 它整个是纯数字
     stripped = code.strip()
-    versioned_date = re.fullmatch(r'(\d{6})[-_](\d{2,4})(-(?:C|CH|U|UC|UCH))', stripped, re.IGNORECASE)
-    if versioned_date and _is_mmddyy(versioned_date[1]):
+    versioned_date = re.fullmatch(r'(\d{6})[-_](\d{2,4})(-(?:LTX(?:-CH?)?|CH?|UCH?|U))', stripped, re.IGNORECASE)
+    if versioned_date and _valid_date_code(versioned_date):
         return f'{versioned_date[1]}_{versioned_date[2]}{versioned_date[3].upper()}'
     date_match = _DATE_CODE.match(stripped) or _DATE_CODE_PLAIN.match(stripped)
-    if date_match and _is_mmddyy(date_match.group(1)):
+    if date_match and _valid_date_code(date_match):
         return f"{date_match.group(1)}_{date_match.group(2)}"
 
     normalized = code.strip().upper().replace("_", "-").replace(" ", "-")
+    # FC2 紧跟六位数字已有含义，只把其余 FC + 七位数当作短写。
+    short_fc = re.match(r"^FC([013-9]\d{6})(?![A-Z0-9])", normalized)
+    if short_fc:
+        return _with_suffix(f"FC2-PPV-{short_fc[1]}", normalized[short_fc.end():])
+    if re.match(r"^(?:4017|4030)-(?:PPV-?)?\d{2,6}(?![A-Z0-9])", normalized):
+        normalized = "HEYDOUGA-" + normalized
     vendor_id = re.match(r'^1(RCT|NHDTA)-?(0\d{4})(?![A-Z0-9])', normalized)
     if vendor_id:
         return _with_suffix(f'{vendor_id[1]}-{int(vendor_id[2]):03d}', normalized[vendor_id.end():])

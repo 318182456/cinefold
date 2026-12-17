@@ -344,7 +344,13 @@ def _collect(missing_policy='block'):
         if not candidate['code']:
             candidate['code'] = row['code']
     sources, seen_identity, deduplicated = [], set(), 0
+    from app.services.mediatrash import blocked_sources
+    blocked = blocked_sources(candidates)
+    if blocked:
+        warnings.append(f'跳过已回收的 {len(blocked)} 个源文件')
     for raw, candidate in sorted(candidates.items()):
+        if raw in blocked:
+            continue
         try:
             source = _safe_path(raw)
             if source == output or source.is_relative_to(output):
@@ -1096,7 +1102,7 @@ def _run(plan, refresh_metadata, force=False):
                     session.delete(row)
             for cached in session.scalars(select(ScrapeSourceVideo)):
                 cached.links = [path for path in (cached.links or []) if path in retained or not _under(path, output)]
-                if not cached.links:
+                if not cached.links and cached.artifact_status != 'trashed':
                     cached.artifact_status = 'pending'
         manifest['phase'] = 'rebuilding'
         manifest['checkpoint'] = 'rebuilding'

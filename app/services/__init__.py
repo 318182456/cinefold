@@ -894,12 +894,20 @@ def sync_download_status() -> int:
     if not names:
         return 0
 
+    from app.database.models import UpgradeDownload
     with session_scope() as session:
+        upgrades = dict(session.execute(
+            select(UpgradeDownload.hash, UpgradeDownload.code)
+            .join(History, History.hash == UpgradeDownload.hash)
+            .where(UpgradeDownload.completed_at.is_(None), History.code == UpgradeDownload.code)
+        ).all())
         pairs = session.execute(
             select(History.hash, History.code)
             .join(Code, Code.code == History.code)
-            .where(Code.status == CodeStatus.DOWNLOADING)
+            .where(Code.status == CodeStatus.DOWNLOADING,
+                   History.hash.not_in(select(UpgradeDownload.hash)))
         ).all()
+        pairs.extend(upgrades.items())
 
     if not pairs:
         return 0
@@ -922,9 +930,14 @@ def sync_download_status() -> int:
                 history = session.get(History, torrent_hash)
                 if history is None or history.code != code:
                     continue
-                changed = session.execute(update(Code)
-                    .where(Code.code == code, Code.status == CodeStatus.DOWNLOADING)
-                    .values(status=CodeStatus.DOWNLOADED, update_time=datetime.now()))
+                if torrent_hash in upgrades:
+                    changed = session.execute(update(UpgradeDownload)
+                        .where(UpgradeDownload.hash == torrent_hash, UpgradeDownload.completed_at.is_(None))
+                        .values(completed_at=datetime.now()))
+                else:
+                    changed = session.execute(update(Code)
+                        .where(Code.code == code, Code.status == CodeStatus.DOWNLOADING)
+                        .values(status=CodeStatus.DOWNLOADED, update_time=datetime.now()))
                 if not changed.rowcount:
                     continue
                 if state.get("save_path"):
@@ -969,11 +982,12 @@ def _scrape_just_completed(client, hashes: list[str]) -> None:
         logger.warning(f"[刮削] 取种子文件清单失败: {exc}")
         return
 
+    from app.services.mediatrash import blocks_auto_import
     videos: list[Path] = []
     for raw in files:
         try:
             path = Path(raw)
-            if path.is_file() and is_adoptable_video(path):
+            if path.is_file() and is_adoptable_video(path) and not blocks_auto_import(path):
                 videos.append(path)
         except OSError:
             continue

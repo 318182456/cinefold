@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from loguru import logger
 from pathlib import Path
 
-from app.utils import _CLEAN_CODE, _CODE_SUFFIX, find_serial_number, get_true_code, normalize_serial_text
+from app.utils import CODE_PATTERN, _CLEAN_CODE, _CODE_SUFFIX, find_serial_number, get_true_code, normalize_serial_text
 
 # 分集标记的各种写法。实测样本里这几类占绝大多数：
 #
@@ -58,7 +58,7 @@ _PART_RELEASE = re.compile(
 # 数字段，不合格），日期型 032416_267 也不会（前缀纯数字，不合格）。
 #
 # 支持两位数分段；完整年份和 1080 等画质值不在此范围。
-_PART_NUMERIC = re.compile(r"^(?P<head>.+?)[-_\s.](?P<num>[1-9]\d?)\s*$")
+_PART_NUMERIC = re.compile(r"^(?P<head>.+?)[-_\s.](?P<num>0?[1-9]|[1-9]\d)\s*$")
 
 # 字母式分集：-A / -B / -C ... 单独处理，因为要排掉版本后缀。
 #
@@ -82,7 +82,7 @@ _PART_CN_RE = re.compile(r"[-_\s.]?([上中下])\s*$")
 
 # 番号自带的版本后缀，保留进番号，不当分集。与 utils._CODE_SUFFIX 同源，
 # 这里再列一遍是因为判定时机不同：那边是切番号，这边是防误判成分集
-_VERSION_SUFFIX = re.compile(r"-(?:C|CH|U|UC|UCH)$", re.IGNORECASE)
+_VERSION_SUFFIX = re.compile(r"-(?:LTX(?:-CH?)?|CH?|UCH?|U)$", re.IGNORECASE)
 
 # 画质/来源噪声。剥掉它们再找分集标记，否则 "ABP-554-CD1-1080P" 的
 # 分集标记不在结尾，锚定的正则匹配不到
@@ -106,6 +106,8 @@ _UNCENSORED_TOKENS = re.compile(
     r"(?:^|[-_\s.\[])(?:uncensored|leaked|无码破解|无碼破解|破解版)(?:$|[-_\s.\]])",
     re.IGNORECASE,
 )
+_LTX = re.compile(r"(?<![A-Za-z0-9])LTX(?![A-Za-z0-9])", re.I)
+_LEAK = re.compile(r"流出|(?<![A-Za-z0-9])leak(?:ed)?(?![A-Za-z0-9])", re.I)
 _UNCENSORED_SUFFIX = re.compile(r"-(?:U|UC|UCH)$", re.IGNORECASE)
 
 # 中文字幕标记
@@ -173,6 +175,8 @@ class MediaFileInfo:
     # 判定为欧美片命名，没有番号可提（见 looks_western）
     western: bool = False
     ignored: bool = False
+    ltx: bool = False
+    leaked: bool = False
 
     @property
     def is_multipart(self) -> bool:
@@ -242,7 +246,7 @@ def detect_part(stem: str) -> tuple[int, str]:
             head = match.group("head").strip(" -_.")
             code = get_true_code(head)
             core = _VERSION_SUFFIX.sub('', code)
-            if _CLEAN_CODE.fullmatch(core):
+            if _CLEAN_CODE.fullmatch(core) or (core and CODE_PATTERN.fullmatch(core)):
                 return int(match.group("num")), match.group("num")
 
     return 0, ""
@@ -288,13 +292,13 @@ def _restore_version_suffix(code: str, source: str) -> str:
     source 是已剥掉分集标记的文件名主干。只在后缀紧跟番号时才补，
     避免把文件名里别处的 -C 误接上去。
     """
-    flat = source.upper().replace("_", "-")
-    index = flat.find(code.upper().replace('_', '-'))
-    if index < 0:
-        return code
-    tail = flat[index + len(code):]
-    match = _CODE_SUFFIX.match(tail)
-    return f"{code}{match.group(0)}" if match else code
+    # 原始番号可能是短写（fc1234567、4017-123），不能按规范化后的长度截取。
+    for match in CODE_PATTERN.finditer(source.upper()):
+        if get_true_code(match[1]) == code:
+            tail = source[match.end():].upper().replace("_", "-")
+            suffix = _CODE_SUFFIX.match(tail)
+            return code + suffix[0] if suffix else code
+    return code
 
 
 def is_advertisement(stem: str) -> bool:
@@ -349,6 +353,11 @@ def parse(path: Path | str) -> MediaFileInfo:
 
     # 标记判定用完整文件名（含噪声段），因为 [中文字幕] 之类常在中间
     full = f"{path.parent.name}/{path.name}"
+    ltx = bool(_LTX.search(str(path)))
+    leaked = bool(_LEAK.search(str(path))) and not ltx
+    if code and ltx:
+        subtitle = "-C" if _SUBBED_SUFFIX.search(code) or _SUBBED_SUFFIX.search(_strip_noise_tail(base)) else ""
+        code = _VERSION_SUFFIX.sub("", code) + "-LTX" + subtitle
     normalized_code = get_true_code(code) if code else ""
 
     return MediaFileInfo(
@@ -357,13 +366,15 @@ def parse(path: Path | str) -> MediaFileInfo:
         part=part,
         part_raw=part_raw,
         uncensored=bool(
-            _UNCENSORED_TOKENS.search(full)
+            ltx or leaked or _UNCENSORED_TOKENS.search(full)
             or (normalized_code and _UNCENSORED_SUFFIX.search(normalized_code))
         ),
         subbed=bool(
             _SUBBED_TOKENS.search(full)
             or (normalized_code and _SUBBED_SUFFIX.search(normalized_code))
         ),
+        ltx=ltx,
+        leaked=leaked,
         trailer=bool(_TRAILER_TOKENS.search(full)),
     )
 
@@ -396,7 +407,7 @@ def resolve_sibling_parts(infos: list[MediaFileInfo]) -> None:
     for info in infos:
         siblings.setdefault((info.path.parent, info.code), set()).add(info.part)
     for info in infos:
-        if info.part or not info.code.endswith('-C'):
+        if info.part or info.ltx or not info.code.endswith('-C'):
             continue
         base = info.code[:-2]
         if {1, 2}.issubset(siblings.get((info.path.parent, base), set())):
